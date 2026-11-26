@@ -7,7 +7,7 @@ export const SELECTOR = { language: 'spec-command' };
 
 export const ACTIVE_FILE_URI = 'spec-command:extension/file/active-document.md';
 
-export const DICT_SCHEMA_URI = 'https://raw.githubusercontent.com/fujidana/vscode-spec-command/refs/heads/master/schema/scdict.schema.json';
+// export const DICT_SCHEMA_URI = 'https://raw.githubusercontent.com/fujidana/vscode-spec-command/refs/heads/master/schema/scdict.schema.json';
 
 export function convertPosition(location: Location): vscode.Position {
     return new vscode.Position(location.line - 1, location.column - 1);
