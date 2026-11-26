@@ -31,15 +31,12 @@ const SNIPPET_TEMPLATES: Record<string, string> = {
  * A controller subclass that manages built-in symbols and motor mnemonics.
  */
 export class DictionaryController extends Controller<lang.UpdateSession<lang.DictParserResult>> implements vscode.TextDocumentContentProvider {
-    private readonly extensionSchemaUriString: string;
     private readonly dataStorageParams: { memento: vscode.Memento; scope: 'global' | 'workspace'; label: string }[];
 
     public fileUpdateSessionMap: Map<string, lang.UpdateSession> | undefined;
 
     constructor(context: vscode.ExtensionContext) {
         super(context);
-
-        this.extensionSchemaUriString = vscode.Uri.joinPath(context.extensionUri, 'schema', 'scdict.schema.json').toString();
 
         this.dataStorageParams = [
             { memento: context.globalState, scope: 'global', label: vscode.l10n.t('User') },
@@ -195,7 +192,6 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 }
                 const categoryFilters = ['constant', 'variable', 'array', 'macro', 'function'] as const;
                 dict = lang.convertToCategorizedDictionary({
-                    $schema: this.extensionSchemaUriString, // this.externalSchemaUriString,
                     identifier: selectedItem.scope === 'global' ? 'globalDict' : 'workspaceDict',
                     scope: selectedItem.scope,
                     refBook: new Map(refBookEntries),
@@ -207,7 +203,25 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 vscode.window.showErrorMessage(vscode.l10n.t('Failed to load the dictionary content.'));
             } else {
                 const content = JSON.stringify(dict, ((key, value) => key === 'location' ? undefined : value), 2);
-                const document = await vscode.workspace.openTextDocument({ language: 'json', content: content });
+                const name = (dict.identifier ?? 'untitled')
+                    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
+                    .replace(/\s+/g, ' ')
+                    .slice(0, 100);
+                const uri = vscode.Uri.from({ scheme: 'untitled', path: `/${name}.scdict.json` });
+                if (vscode.workspace.textDocuments.some(document => document.uri.toString() === uri.toString())) {
+                    await vscode.window.showWarningMessage(
+                        vscode.l10n.t('The dictionary "{0}" is already open.', name),
+                        { modal: true, detail: vscode.l10n.t('Close the existing untitled editor before opening it again.') });
+                    return;
+                }
+                const document = await vscode.workspace.openTextDocument(uri);
+                await vscode.languages.setTextDocumentLanguage(document, 'json');
+                const editor = await vscode.window.showTextDocument(document, { preview: false });
+                editor.options.insertSpaces = true;
+                editor.options.tabSize = 2;
+                await editor.edit(editBuilder => {
+                    editBuilder.insert(new vscode.Position(0, 0), content);
+                });
                 await vscode.window.showTextDocument(document);
                 return;
             }
