@@ -77,6 +77,7 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
             this.updateSnippetRefBook();
         };
 
+        /** Custom QuickPickItem interface for dictionaries. */
         interface QuickPickItemForDict extends vscode.QuickPickItem {
             scope: lang.DictParserResult['scope'];
             template?: 'empty' | 'workspaceSymbols' | undefined;
@@ -88,11 +89,11 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
          * The content generation is delegated to the TextDocumentContentProvider (i.e. this controller).
          */
         const showDictionaryPreviewCommandHandler = async (..._args: any[]) => {
+            // Prepare a quick pick list of built-in dictionary and user-defined dictionaries in the global/workspace state.
             const quickPickItems: QuickPickItemForDict[] = [
                 { label: vscode.l10n.t('Extension'), kind: vscode.QuickPickItemKind.Separator, scope: 'extension' },
                 { label: '[builtins]', scope: 'extension' },
             ];
-
             for (const { memento, scope, label } of this.dataStorageParams) {
                 const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries');
                 if (dictionaries && dictionaries.length > 0) {
@@ -101,7 +102,7 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 }
             }
 
-            // Show quick pick to select a dictionary.
+            // Show a quick pick dialog to select a dictionary.
             const selectedItem = await vscode.window.showQuickPick(quickPickItems, {
                 placeHolder: vscode.l10n.t('Select a dictionary to preview'),
             });
@@ -147,8 +148,8 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
          * Command handler for showing the content of dictionary in JSON format as a new document.
          */
         const showDictionarySourceCommandHandler = async (..._args: any[]) => {
+            // Prepare a quick pick list of dictionaries in the global/workspace state.
             const quickPickItems: QuickPickItemForDict[] = [];
-
             for (const { memento, scope, label } of this.dataStorageParams) {
                 const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries', []);
                 quickPickItems.push({ label, kind: vscode.QuickPickItemKind.Separator, scope });
@@ -159,10 +160,9 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 }
             }
 
-            // Show quick pick to select a dictionary.
-            const selectedItem = await vscode.window.showQuickPick(quickPickItems, {
-                placeHolder: vscode.l10n.t('Select a dictionary to view or edit'),
-            });
+            // Show a quick pick dialog to select a dictionary.
+            const placeHolder = vscode.l10n.t('Select a dictionary to view or edit');
+            const selectedItem = await vscode.window.showQuickPick(quickPickItems, { placeHolder });
             if (!selectedItem) { return; } // Exit if the user cancels.
 
             // Fetch the dictionary from the global/workspace state or create a new dictionary.
@@ -172,6 +172,10 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 const memento = selectedItem.scope === 'global' ? context.globalState : context.workspaceState;
                 const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries', []);
                 dict = dictionaries.find(dict => dict.identifier === selectedItem.label);
+                if (!dict) {
+                    vscode.window.showErrorMessage(vscode.l10n.t('Failed to load the dictionary content.'));
+                    return;
+                }
             } else {
                 // If the user selects a template with current workspace symbols,
                 // gather symbols from all files in the workspace and put them in a dictionary.
@@ -199,31 +203,13 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
             }
 
             // Open a new text document with the content of the selected dictionary in JSON format.
-            if (!dict) {
-                vscode.window.showErrorMessage(vscode.l10n.t('Failed to load the dictionary content.'));
-            } else {
-                const content = JSON.stringify(dict, ((key, value) => key === 'location' ? undefined : value), 2);
-                const name = (dict.identifier ?? 'untitled')
-                    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
-                    .replace(/\s+/g, ' ')
-                    .slice(0, 100);
-                const uri = vscode.Uri.from({ scheme: 'untitled', path: `/${name}.scdict.json` });
-                if (vscode.workspace.textDocuments.some(document => document.uri.toString() === uri.toString())) {
-                    await vscode.window.showWarningMessage(
-                        vscode.l10n.t('The dictionary "{0}" is already open.', name),
-                        { modal: true, detail: vscode.l10n.t('Close the existing untitled editor before opening it again.') });
-                    return;
-                }
-                const document = await vscode.workspace.openTextDocument(uri);
-                await vscode.languages.setTextDocumentLanguage(document, 'json');
-                const editor = await vscode.window.showTextDocument(document, { preview: false });
-                editor.options.insertSpaces = true;
-                editor.options.tabSize = 2;
-                await editor.edit(editBuilder => {
-                    editBuilder.insert(new vscode.Position(0, 0), content);
-                });
-                await vscode.window.showTextDocument(document);
-                return;
+            const flag = this.showDictionarySourceDocument(dict, selectedItem.scope);
+            if (!flag) {
+                const quickPickItem: vscode.QuickPickItem = {
+                    label: vscode.l10n.t('{0} Another dictionary for "{1}" is open.', '$(extensions-warning-message)', dict.identifier),
+                    detail: vscode.l10n.t('Close the editor before opening a new one.'),
+                };
+                vscode.window.showQuickPick([quickPickItem], { placeHolder });
             }
         };
 
@@ -331,8 +317,8 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
          * Command handler for deleting a dictionary from the global/workspace state.
          */
         const deleteDictionaryCommandHandler = async (_args: any[]) => {
+            // Prepare a quick pick list of user-defined dictionaries in the global/workspace state.
             const quickPickItems: QuickPickItemForDict[] = [];
-
             for (const { memento, scope, label } of this.dataStorageParams) {
                 const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries');
                 if (dictionaries && dictionaries.length > 0) {
@@ -341,18 +327,17 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 }
             }
 
-            const quickPickOptions: vscode.QuickPickOptions = {
-                placeHolder: vscode.l10n.t('Select a dictionary to delete'),
-            };
+            const placeHolder = vscode.l10n.t('Select a dictionary to delete');
 
             // If no dictionaries are registered, show a message and exit.
             if (quickPickItems.length === 0) {
-                vscode.window.showQuickPick([vscode.l10n.t('{0} No dictionaries to delete.', '$(extensions-info-message)')], quickPickOptions);
+                const quickPickItem = vscode.l10n.t('{0} No dictionaries to delete.', '$(extensions-info-message)');
+                vscode.window.showQuickPick([quickPickItem], { placeHolder });
                 return;
             }
 
-            // Else, show quick pick to select a dictionary to delete.
-            const selectedItem = await vscode.window.showQuickPick(quickPickItems, quickPickOptions);
+            // Else, show a quick pick digalog to select a dictionary.
+            const selectedItem = await vscode.window.showQuickPick(quickPickItems, { placeHolder });
             if (!selectedItem) { return; } // Exit if the user cancels.
 
             // Show additional confirmation and continue if the user confirms the deletion.
@@ -371,10 +356,10 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                     uriString = WORKSPACE_DICT_BASEURI + '/' + selectedItem.label;
                     memento = context.workspaceState;
                 }
-                const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries', []);
-                // dictionaries.splice(dictionaries.findIndex(dict => dict.identifier === selectedItem.label), 1);
-                const newDictionaries = dictionaries.filter(dict => dict.identifier !== selectedItem.label);
-                memento.update('dictionaries', newDictionaries);
+                const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries', []).filter(
+                    dict => dict.identifier !== selectedItem.label
+                );
+                memento.update('dictionaries', dictionaries);
                 this.updateSessionMap.delete(uriString);
 
                 // [spec-command specific code]
@@ -405,22 +390,28 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
             vscode.workspace.onDidGrantWorkspaceTrust(workspaceTrustDidGrantListener),
         );
 
-        // Ask the user to re-register old dictionaries, whose keys are not 'dictionaries'.
-        for (const { memento, label } of this.dataStorageParams) {
+        // Ask the user to re-register old dictionaries whose key is not 'dictionaries'.
+        for (const { memento, label, scope } of this.dataStorageParams) {
             const oldKeys = memento.keys().filter(key => key !== 'dictionaries');
-            if (oldKeys.length > 0) {
-                vscode.window.showInformationMessage(vscode.l10n.t('Old {0} dictionaries were found: {1}. Register them using the [Register Editor Content as User-Defined Dictionary]({2}) command, if needed.', label, oldKeys.join(', '), 'command:spec-command.registerDictionary'));
-                for (const oldKey of oldKeys) {
-                    const dict = memento.get<lang.CategorizedDictionary>(oldKey);
-                    if (dict) {
-                        const content = JSON.stringify(dict, ((key, value) => key === 'location' ? undefined : value), 2);
-                        vscode.workspace.openTextDocument({ language: 'json', content: content }).then(
-                            document => {
-                                vscode.window.showTextDocument(document);
+            for (const oldKey of oldKeys) {
+                const dict = memento.get<lang.CategorizedDictionary>(oldKey);
+                if (dict) {
+                    const flag = this.showDictionarySourceDocument(dict, scope);
+                    if (flag) {
+                        vscode.window.showErrorMessage(
+                            vscode.l10n.t('Old format dictionary named \"{0}\" is found in {1} store. Re-register it using the [Register Editor Content as User-Defined Dictionary]({2}) command, if you need it. Are you ready to remove the old dictionary from the store?', oldKey, label, 'command:spec-command.registerDictionary'),
+                            vscode.l10n.t('Yes'),
+                            vscode.l10n.t('No')
+                        ).then(answer => {
+                            if (answer === vscode.l10n.t('Yes')) {
+                                memento.update(oldKey, undefined);
                             }
+                        });
+                    } else {
+                        vscode.window.showErrorMessage(
+                            vscode.l10n.t('Old format dictionary named \"{0}\" is found in {1} store but cannot be shown because the editor with the same name is already in use. Reactivate the extension after closing the editor.', oldKey, label),
                         );
                     }
-                    memento.update(oldKey, undefined);
                 }
             }
         }
@@ -590,6 +581,42 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 }
             }
         }
+    }
+
+    /**
+     * Shows the source document of a dictionary as an untitled text document.
+     * @param dict The dictionary to show.
+     * @param scope The scope of the dictionary.
+     * @returns A boolean indicating whether the document was shown. Returns false if a document with the same URI is already open in the editor, true otherwise.
+     */
+    private showDictionarySourceDocument(dict: lang.CategorizedDictionary, scope: lang.DictParserResult['scope']) {
+        // Create a URI for the new untitled document with a sanitized name based on the dictionary identifier.
+        const name = (dict.identifier ?? 'untitled')
+            .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
+            .replace(/\s+/g, ' ')
+            .slice(0, 100);
+        const uri = vscode.Uri.from({ scheme: 'untitled', path: `/${name}.${scope}.scdict.json` });
+
+        // Return `false` if a document with the same URI is already open in the editor.
+        if (vscode.workspace.textDocuments.some(document => document.uri.toString() === uri.toString())) {
+            return false;
+        }
+
+        // Open a new untitled document with the content of the selected dictionary in JSON format (asynchronously)
+        // and return `true`.
+        vscode.workspace.openTextDocument(uri).then(document => {
+            return vscode.languages.setTextDocumentLanguage(document, 'json');
+        }).then(document => {
+            return vscode.window.showTextDocument(document, { preview: false });
+        }).then(editor => {
+            editor.options.insertSpaces = true;
+            editor.options.tabSize = 2;
+            editor.edit(editBuilder => {
+                const content = JSON.stringify(dict, ((key, value) => key === 'location' ? undefined : value), 2);
+                editBuilder.insert(new vscode.Position(0, 0), content);
+            });
+        });
+        return true;
     }
 
     // Required implementation of vscode.TextDocumentContentProvider.
