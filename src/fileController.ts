@@ -10,7 +10,7 @@ const AST_URI = 'spec-command://file/ast.json';
 
 
 /**
- * Get a set of the URIs of supported files from workspaces.
+ * Get the URIs of supported files from workspaces.
  * 
  * @returns Thenable that resolves to a set of URI strings.
  */
@@ -57,15 +57,22 @@ type FileUpdateQuery = { type: 'File', uri: vscode.Uri, diagnose: boolean };
 /**
  * A controller subclass that handles files and documents in the current workspace.
  */
-export class FileController extends Controller<lang.FileUpdateSession> implements vscode.DefinitionProvider, vscode.DocumentSymbolProvider, vscode.WorkspaceSymbolProvider, vscode.DocumentDropEditProvider, vscode.TextDocumentContentProvider {
+export class FileController extends Controller<Promise<lang.FileParseData | undefined>> implements
+    vscode.DefinitionProvider,
+    vscode.DocumentSymbolProvider,
+    vscode.WorkspaceSymbolProvider,
+    vscode.DocumentDropEditProvider,
+    vscode.TextDocumentContentProvider {
 
     private readonly diagnosticCollection: vscode.DiagnosticCollection;
-    public dictionaryUpdateSessionMap: Map<string, lang.UpdateSession> | undefined;
+    private tokenSources: Map<string, vscode.CancellationTokenSource>;
+    public dictionaryParseResults: Map<string, lang.ParseResult<lang.DictionaryParseData>> | undefined;
 
     constructor(context: vscode.ExtensionContext) {
         super(context);
 
         this.diagnosticCollection = vscode.languages.createDiagnosticCollection('spec-command');
+        this.tokenSources = new Map<string, vscode.CancellationTokenSource>();
 
         const inspectSyntaxTreeCommandHandler = () => {
             const editor = vscode.window.activeTextEditor;
@@ -78,35 +85,29 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
             }
         };
 
-        /**  Event handler invoked when the document is changed. */
+        /**  Hanble `onDidChangeTextDocument` events. */
         const textDocumentDidChangeListener = (event: vscode.TextDocumentChangeEvent) => {
             const document = event.document;
             if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                this.runUpdateSessions([{ type: 'Document', document }]);
+                this.runParseSessions([{ type: 'Document', document }]);
             }
         };
 
-        /**
-         * Event handler invoked when the document is opened.
-         * It is also invoked after the user manually changed the language identifier.
-         */
+        /** Handle `onDidOpenTextDocument` events. Language changes also trigger this event. */
         const textDocumentDidOpenListener = (document: vscode.TextDocument) => {
             if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                this.runUpdateSessions([{ type: 'Document', document }]);
+                this.runParseSessions([{ type: 'Document', document }]);
             }
         };
 
-        /** Event handler invoked when the document is saved. */
+        /** Handle `onDidSaveTextDocument` events. */
         const textDocumentDidSaveListener = (document: vscode.TextDocument) => {
             if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                this.runUpdateSessions([{ type: 'Document', document }]);
+                this.runParseSessions([{ type: 'Document', document }]);
             }
         };
 
-        /**
-         * Event handler invoked when the document is closed.
-         * It is also invoked after the user manually changed the language identifier.
-         */
+        /** Handle `onDidCloseTextDocument` events. Language changes also trigger this event. */
         const textDocumentDidCloseListener = async (document: vscode.TextDocument) => {
             if (vscode.languages.match(lang.SELECTOR, document)) {
                 const uriString = document.uri.toString();
@@ -115,20 +116,20 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
                 const filesInWorkspaces = await findFilesInWorkspaces();
                 if (filesInWorkspaces.has(uriString)) {
                     // If file also exists in a workspace folder, delete tree and symbols.
-                    const parserResult = await this.updateSessionMap.get(uriString)?.promise;
-                    if (parserResult) {
-                        parserResult.tree = undefined;
-                        parserResult.symbols = undefined;
+                    const result = await this.parseResults.get(uriString);
+                    if (result) {
+                        result.tree = undefined;
+                        result.symbols = undefined;
                     }
 
-                    // Clear diagnostics if setting for workspace.diagnoseProblem is false. 
+                    // Clear diagnostics if the `workspace.diagnoseProblem` setting is false. 
                     const diagnoseInWorkspace = vscode.workspace.getConfiguration('spec-command.workspace', document).get<boolean>('diagnoseProblems', false);
                     if (!diagnoseInWorkspace) {
                         this.diagnosticCollection.delete(document.uri);
                     }
                 } else {
                     // If file does not exist in a workspace folder, clear all.
-                    this.updateSessionMap.delete(uriString);
+                    this.parseResults.delete(uriString);
                     this.diagnosticCollection.delete(document.uri);
                 }
             }
@@ -138,7 +139,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
 
         // const fileDidCreateListener = async (event: vscode.FileCreateEvent) => { };
 
-        /** Event handler invoked after files are renamed. */
+        /** Handle `onDidRenameFiles` events. */
         const fileDidRenameListener = async (event: vscode.FileRenameEvent) => {
             const filesInWorkspaces = await findFilesInWorkspaces();
             let oldUriStrings: string[] | undefined;
@@ -153,7 +154,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
                     }
                 } else if (stat.type === vscode.FileType.Directory) {
                     const oldDir = oldUri.toString() + '/';
-                    oldUriStrings = [...this.updateSessionMap.keys()].filter(uriString => uriString.startsWith(oldDir));
+                    oldUriStrings = [...this.parseResults.keys()].filter(uriString => uriString.startsWith(oldDir));
                     const newDir = newUri.toString() + '/';
                     newUriStrings = [...filesInWorkspaces].filter(uriString => uriString.startsWith(newDir));
                 }
@@ -162,7 +163,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
             this.reflectFileOperationInCollections(oldUriStrings, newUriStrings);
         };
 
-        /** Event handler invoked before files are deleted. */
+        /** Handle `onWillDeleteFiles` events. */
         const fileWillDeleteListener = async (event: vscode.FileWillDeleteEvent) => {
             for (const oldUri of event.files) {
                 const promise = vscode.workspace.fs.stat(oldUri).then(
@@ -172,7 +173,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
                             oldUriStrings = [oldUri.toString()];
                         } else if (stat.type === vscode.FileType.Directory) {
                             const oldDir = oldUri.toString() + '/';
-                            oldUriStrings = [...this.updateSessionMap.keys()].filter(uriString => uriString.startsWith(oldDir));
+                            oldUriStrings = [...this.parseResults.keys()].filter(uriString => uriString.startsWith(oldDir));
                         }
                         this.reflectFileOperationInCollections(oldUriStrings);
                     }
@@ -181,9 +182,10 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
             }
         };
 
-        /** Event handler invoked when the configuration is changed. */
+        /** Handle `onDidChangeConfiguration` events. */
         const configurationDidChangeListener = (event: vscode.ConfigurationChangeEvent) => {
-            if (event.affectsConfiguration('spec-command.workspace') ||
+            if (
+                event.affectsConfiguration('spec-command.workspace') ||
                 event.affectsConfiguration('files.associations') ||
                 event.affectsConfiguration('files.encoding') ||
                 event.affectsConfiguration('spec-command.problems.rules')
@@ -192,7 +194,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
             }
         };
 
-        /** Event handler invoked when the workspace folders are changed. */
+        /** Handle `onDidChangeWorkspaceFolders` events. */
         const workspaceFoldersDidChangeListener = (event: vscode.WorkspaceFoldersChangeEvent) => {
             this.refreshCollections();
         };
@@ -242,7 +244,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
         // Clear data for old URIs.
         if (oldUriStrings) {
             for (const oldUriString of oldUriStrings) {
-                this.updateSessionMap.delete(oldUriString);
+                this.parseResults.delete(oldUriString);
                 this.diagnosticCollection.delete(vscode.Uri.parse(oldUriString));
             }
         }
@@ -251,7 +253,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
         // Do nothing for opened document files because they are handled by
         // `onDidOpenTextDocument` and `onDidCloseTextDocument` events.
         if (newUriStrings) {
-            this.runMultipleUpdateSessions(newUriStrings, false);
+            this.runMultipleParseSessions(newUriStrings, false);
         }
     }
 
@@ -260,19 +262,24 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
      */
     private async refreshCollections() {
         // Clear data.
-        this.updateSessionMap.clear();
+        this.parseResults.clear();
         this.diagnosticCollection.clear();
 
         // Parse files in workspaces.
-        return this.runMultipleUpdateSessions(await findFilesInWorkspaces(), true);
+        return this.runMultipleParseSessions(await findFilesInWorkspaces(), true);
     }
 
     /**
      * Subroutine that collects information for code navigation/editing.
      * Cancellation token is integrated.
      */
-    private async runUpdateSessions(queries: (FileUpdateQuery | DocumentUpdateQuery)[]) {
-        const updatedSessionMap: Map<string, { session: lang.FileUpdateSession, diagnosticRules: lang.DiagnosticRules | undefined }> = new Map();
+    private async runParseSessions(queries: (FileUpdateQuery | DocumentUpdateQuery)[]) {
+        type SessionContainer = {
+            result: Promise<lang.FileParseData | undefined>,
+            diagnosticRules: lang.DiagnosticRules | undefined,
+            tokenSource?: vscode.CancellationTokenSource | undefined 
+        };
+        const updatedSessionMap: Map<string, SessionContainer> = new Map();
 
         // Run workspace-independent analysis (IOW, analysis that does not use symbols defined in other files).
         for (const query of queries) {
@@ -289,34 +296,34 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
             const diagnosticRules = diagnose ? vscode.workspace.getConfiguration('spec-command.problems', uri).get('rules', lang.defaultDiagnosticRules) : undefined;
 
             // If the previous session for a file is still runnning, cancel it.
-            this.updateSessionMap.get(uriString)?.tokenSource?.cancel();
+            this.tokenSources.get(uriString)?.cancel();
 
             // Create a new update session and start to analyze.
             const tokenSource = new vscode.CancellationTokenSource();
-            const promise = (query.type === 'Document') ?
+            const result = (query.type === 'Document') ?
                 Promise.resolve().then(() => analyzeDocumentContent(query.document.getText(), diagnosticRules, true, tokenSource.token)) :
                 analyzeContentOfUri(query.uri, diagnosticRules, false, tokenSource.token);
-            const session: lang.FileUpdateSession = { promise, tokenSource };
             // Attach a callback that will clean the cancellation token when update is finished.
-            session.promise.finally(() => {
+            result.finally(() => {
                 tokenSource.dispose();
-                session.tokenSource = undefined;
+                this.tokenSources.delete(uriString);
             });
-            this.updateSessionMap.set(uriString, session);
-            updatedSessionMap.set(uriString, { session, diagnosticRules });
+            this.parseResults.set(uriString, result);
+            this.tokenSources.set(uriString, tokenSource);
+            updatedSessionMap.set(uriString, { result, diagnosticRules, tokenSource });
         }
 
         // Run analysis that uses symbols in other files.
         // First, wait for completion of workspace-independent analysis.
-        // let settledResults = await Promise.allSettled([...updatedSessionMap.values()].map(session => session.promise));
+        // let settledResults = await Promise.allSettled([...updatedSessionMap.values()].map(session => session.result));
         // settledResults = settledResults.filter(settledResult => settledResult.status === 'fulfilled');
         const referenceBooks = await this.mergedReferenceBooks();
 
         for (const [uriString, container] of updatedSessionMap) {
             const uri = vscode.Uri.parse(uriString);
-            const parserResult = await container.session.promise;
-            if (parserResult) {
-                const diagnostics = analyzeDocumentContent2(parserResult, container.diagnosticRules, referenceBooks, container.session.tokenSource?.token);
+            const result = await container.result;
+            if (result) {
+                const diagnostics = analyzeDocumentContent2(result, container.diagnosticRules, referenceBooks, container.tokenSource?.token);
                 this.diagnosticCollection.set(uri, diagnostics);
             } else {
                 this.diagnosticCollection.set(uri, []);
@@ -327,7 +334,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
     /**
      * Subroutine to parse the contents of multiple files specified by URIs.
      */
-    private runMultipleUpdateSessions(targetUriStrings: Iterable<string>, includeFilesInEditor: boolean) {
+    private runMultipleParseSessions(targetUriStrings: Iterable<string>, includeFilesInEditor: boolean) {
         const uriStringsNotInEditor: string[] = [...targetUriStrings];
         const queries: (FileUpdateQuery | DocumentUpdateQuery)[] = [];
 
@@ -350,7 +357,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
             queries.push({ type: 'File', uri, diagnose });
         }
 
-        return this.runUpdateSessions(queries);
+        return this.runParseSessions(queries);
     }
 
     /**
@@ -359,21 +366,21 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
      * @param position Position
      * @returns Thenable that resolves to a session container that contains parsed data.
      */
-    private runLocalUpdateSession(document: vscode.TextDocument, position: vscode.Position) {
+    private runLocalParseSession(document: vscode.TextDocument, position: vscode.Position) {
         // Update the database for local variables for the current cursor position.
-        const session = this.updateSessionMap.get(document.uri.toString());
+        const session = Promise.resolve().then(() => this.parseResults.get(document.uri.toString()));
         if (session) {
-            const promise = session.promise.then(
-                parserResult => {
-                    if (parserResult?.tree) {
-                        return { refBook: traversePartially(parserResult.tree, position) };
+            const promise = session.then(
+                parseResult => {
+                    if (parseResult?.tree) {
+                        return { refBook: traversePartially(parseResult.tree, position) };
                     };
                 }
             );
-            this.updateSessionMap.set(lang.ACTIVE_FILE_URI, { promise, tokenSource: undefined });
+            this.parseResults.set(lang.ACTIVE_FILE_URI, promise);
             return promise;
         } else {
-            this.updateSessionMap.delete(lang.ACTIVE_FILE_URI);
+            this.parseResults.delete(lang.ACTIVE_FILE_URI);
             return undefined;
         }
     }
@@ -385,8 +392,8 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
      */
     private async mergedReferenceBooks() {
         const refBooks: lang.ReferenceBook[] = [];
-        // dictionaryUpdateSessionMap is set after the constructor is called, so it is safe to use the non-null assertion operator.
-        const promises = [...this.updateSessionMap.values(), ...this.dictionaryUpdateSessionMap!.values()].map(session => session.promise);
+        // dictionaryParseSessionMap is set after the constructor is called, so it is safe to use the non-null assertion operator.
+        const promises = [...this.parseResults.values(), ...this.dictionaryParseResults!.values()];
 
         const settledResults = await Promise.allSettled(promises);
         for (const settledResult of settledResults) {
@@ -399,7 +406,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
 
     // Override the method in the base class to provide custom descriptions for completion items.
     // For symbols defined in a file in the workspace, it returns the relative path.
-    protected getCompletionItemLabelDescription(uriString: string): string | undefined {
+    protected override getCompletionItemLabelDescription(uriString: string): string | undefined {
         if (uriString === lang.ACTIVE_FILE_URI) {
             return 'local';
         } else {
@@ -408,7 +415,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
     }
 
     // Override the method in the base class to provide short text on hover and resolved completion items.
-    protected getSignatureComment(categoryLabel: string, _uriString: string): string {
+    protected override getSignatureComment(categoryLabel: string, _uriString: string): string {
         return `user-defined ${categoryLabel}`;
     }
 
@@ -417,7 +424,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
         if (token.isCancellationRequested) { return; }
 
         // Update the database for local variables for the current cursor position.
-        this.runLocalUpdateSession(document, position);
+        this.runLocalParseSession(document, position);
 
         return super.provideCompletionItems(document, position, token, context);
     }
@@ -427,7 +434,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
         if (token.isCancellationRequested) { return; }
 
         // Update the database for local variables for the current cursor position.
-        this.runLocalUpdateSession(document, position);
+        this.runLocalParseSession(document, position);
 
         return super.provideHover(document, position, token);
     }
@@ -443,15 +450,15 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
         if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(selectorName)) { return; }
 
         // Update the database for local variables for the current cursor position.
-        this.runLocalUpdateSession(document, position);
+        this.runLocalParseSession(document, position);
 
         // Seek the identifier.
         const locations: vscode.Location[] = [];
-        for (const [uriString, session] of this.updateSessionMap.entries()) {
+        for (const [uriString, result] of this.parseResults.entries()) {
             const uri = (uriString === lang.ACTIVE_FILE_URI) ? document.uri : vscode.Uri.parse(uriString);
 
             // Scan all types of symbols in the database of the respective files.
-            const refItem = (await session.promise)?.refBook.get(selectorName);
+            const refItem = (await result)?.refBook.get(selectorName);
             if (token.isCancellationRequested) { return; }
 
             if (refItem && refItem.location) {
@@ -465,7 +472,7 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
     public async provideDocumentSymbols(document: vscode.TextDocument, token: vscode.CancellationToken): Promise<vscode.SymbolInformation[] | vscode.DocumentSymbol[] | undefined> {
         if (token.isCancellationRequested) { return; }
 
-        return (await this.updateSessionMap.get(document.uri.toString())?.promise)?.symbols;
+        return (await this.parseResults.get(document.uri.toString()))?.symbols;
     }
 
     // Required implementation of `vscode.WorkspaceSymbolProvider`.
@@ -483,12 +490,12 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
 
         // Collect symbols defined in workspaces.
         const symbols: vscode.SymbolInformation[] = [];
-        for (const [uriString, session] of this.updateSessionMap.entries()) {
+        for (const [uriString, result] of this.parseResults.entries()) {
             // Skip storage for local variables.
             if (uriString === lang.ACTIVE_FILE_URI) { continue; }
 
             const uri = vscode.Uri.parse(uriString);
-            const refBook = (await session.promise)?.refBook;
+            const refBook = (await result)?.refBook;
 
             // Quit if cancelled and skip if symbol is not found in the file.
             if (token.isCancellationRequested) { return; }
@@ -559,13 +566,13 @@ export class FileController extends Controller<lang.FileUpdateSession> implement
     }
 }
 
-async function analyzeContentOfUri(uri: vscode.Uri, diagnosticRules: lang.DiagnosticRules | undefined, isInEditor: boolean, token: vscode.CancellationToken): Promise<lang.FileParserResult | undefined> {
+async function analyzeContentOfUri(uri: vscode.Uri, diagnosticRules: lang.DiagnosticRules | undefined, isInEditor: boolean, token: vscode.CancellationToken): Promise<lang.FileParseData | undefined> {
     const uint8Array = await vscode.workspace.fs.readFile(uri);
     const content = await vscode.workspace.decode(uint8Array, { uri });
     return analyzeDocumentContent(content, diagnosticRules, isInEditor, token);
 }
 
-function analyzeDocumentContent(content: string, diagnosticRules: lang.DiagnosticRules | undefined, isInEditor: boolean, token: vscode.CancellationToken): lang.FileParserResult | undefined {
+function analyzeDocumentContent(content: string, diagnosticRules: lang.DiagnosticRules | undefined, isInEditor: boolean, token: vscode.CancellationToken): lang.FileParseData | undefined {
     if (token.isCancellationRequested) { return undefined; }
 
     let tree: tree.Program;
@@ -602,14 +609,14 @@ function analyzeDocumentContent(content: string, diagnosticRules: lang.Diagnosti
     }
 }
 
-function analyzeDocumentContent2(parserResult: lang.FileParserResult, diagnosticRules: lang.DiagnosticRules | undefined, referenceBooks: readonly lang.ReferenceBook[], token: vscode.CancellationToken | undefined) {
+function analyzeDocumentContent2(parseResult: lang.FileParseData, diagnosticRules: lang.DiagnosticRules | undefined, referenceBooks: readonly lang.ReferenceBook[], token: vscode.CancellationToken | undefined) {
     if (token && token.isCancellationRequested) { return undefined; }
 
-    if (parserResult.tree && diagnosticRules) {
-        const diagnostics = traverseForFurtherDiagnostics(parserResult.tree, referenceBooks).filter(diagnostic => {
+    if (parseResult.tree && diagnosticRules) {
+        const diagnostics = traverseForFurtherDiagnostics(parseResult.tree, referenceBooks).filter(diagnostic => {
             return diagnostic.code && typeof diagnostic.code === 'string' && diagnostic.code in diagnosticRules && diagnosticRules[diagnostic.code as keyof typeof diagnosticRules] === true;
         });
-        parserResult.diagnostics = (parserResult.diagnostics ?? []).concat(diagnostics);
+        parseResult.diagnostics = (parseResult.diagnostics ?? []).concat(diagnostics);
     }
-    return parserResult.diagnostics;
+    return parseResult.diagnostics;
 }

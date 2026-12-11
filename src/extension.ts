@@ -9,8 +9,8 @@ export function activate(context: vscode.ExtensionContext): void {
     const dictionaryController = new DictionaryController(context);
     const fileController = new FileController(context);
 
-    dictionaryController.fileUpdateSessionMap = fileController.updateSessionMap;
-    fileController.dictionaryUpdateSessionMap = dictionaryController.updateSessionMap;
+    dictionaryController.fileParseResults = fileController.parseResults;
+    fileController.dictionaryParseResults = dictionaryController.parseResults;
 }
 
 // this method is called when your extension is deactivated

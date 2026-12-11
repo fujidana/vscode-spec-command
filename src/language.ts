@@ -17,17 +17,17 @@ export function convertRange(range: LocationRange): vscode.Range {
     return new vscode.Range(convertPosition(range.start), convertPosition(range.end));
 }
 
-export interface ParserResult {
+export interface ParseData {
     refBook: ReferenceBook;
 }
 
-export interface FileParserResult extends ParserResult {
+export interface FileParseData extends ParseData {
     tree?: tree.Program;
     symbols?: vscode.DocumentSymbol[];
     diagnostics?: vscode.Diagnostic[];
 }
 
-export interface DictParserResult extends ParserResult {
+export interface DictionaryParseData extends ParseData {
     identifier: string;
     scope: 'extension' | 'global' | 'workspace';
     $schema?: string;
@@ -35,8 +35,7 @@ export interface DictParserResult extends ParserResult {
     description?: string;
 }
 
-export type UpdateSession<T extends ParserResult = ParserResult> = { promise: Promise<T | undefined> };
-export type FileUpdateSession = { promise: Promise<FileParserResult | undefined>, tokenSource?: vscode.CancellationTokenSource | undefined, tokenSource1?: vscode.CancellationTokenSource | undefined };
+export type ParseResult<T extends ParseData = ParseData> = Promise<T | undefined> | T | undefined;
 
 /**
  * Map object consisting of pairs of a unique identifier and a reference item.
@@ -209,17 +208,17 @@ export type DiagnosticRules = typeof defaultDiagnosticRules;
 
 /**
  * Convert a `Map` object the extension internally uses to a plain object that can be exported after `JSON.stringify()`.
- * @param parserResult Object containing a Map object and some other properties.
+ * @param parseResult Object containing a Map object and some other properties.
  * @param categoryFilter Categories to be converted. Only listed categories will be included in the output object. If not specified, all categories will be included.
  * @returns Stringifiable object that has `categories` proprty. To access an entry of the dictionary (a leaf of the object tree), do like the following: `obj.categories.function.sock_par`.
  */
-export function convertToCategorizedDictionary(parserResult: DictParserResult, categoryFilter: readonly ReferenceCategory[] = referenceCategoryNames): CategorizedDictionary {
+export function convertToCategorizedDictionary(parseResult: DictionaryParseData, categoryFilter: readonly ReferenceCategory[] = referenceCategoryNames): CategorizedDictionary {
     const categories: CategorizedDictionary['categories'] = {};
     for (const categoryName of categoryFilter) {
         categories[categoryName] = {};
     }
 
-    for (const [identifier, entry] of parserResult.refBook.entries()) {
+    for (const [identifier, entry] of parseResult.refBook.entries()) {
         if (categoryFilter.includes(entry.category)) {
             const dictionaryCategory = categories[entry.category];
             if (dictionaryCategory) {
@@ -230,12 +229,12 @@ export function convertToCategorizedDictionary(parserResult: DictParserResult, c
     }
 
     return {
-        $schema: parserResult.$schema,
+        $schema: parseResult.$schema,
         kind: 'spec-command.dictionary',
-        identifier: parserResult.identifier,
-        scope: parserResult.scope,
-        name: parserResult.name,
-        description: parserResult.description,
+        identifier: parseResult.identifier,
+        scope: parseResult.scope,
+        name: parseResult.name,
+        description: parseResult.description,
         categories: categories
     } satisfies CategorizedDictionary;
 }
@@ -246,7 +245,7 @@ export function convertToCategorizedDictionary(parserResult: DictParserResult, c
  * @param categoryFilter Categories to be converted. Only listed categories will be included in the output object. If not specified, all categories will be included.
  * @returns Object containing a Map object and some other properties.
  */
-export function convertFromCategorizedDictionary(dictionary: CategorizedDictionary, categoryFilter: readonly ReferenceCategory[] = referenceCategoryNames): DictParserResult {
+export function convertFromCategorizedDictionary(dictionary: CategorizedDictionary, categoryFilter: readonly ReferenceCategory[] = referenceCategoryNames): DictionaryParseData {
     const refBook: ReferenceBook = new Map();
     for (const [categoryName, entries] of Object.entries(dictionary.categories)) {
         if (categoryFilter.includes(categoryName as keyof typeof dictionary.categories)) {
