@@ -3,80 +3,33 @@ import * as lang from './language';
 import { Controller } from './controller';
 import { SyntaxError, parse } from './parser';
 import { traversePartially, traverseWholly, traverseForFurtherDiagnostics } from './traverser';
+import { WorkspaceController } from './workspace-controller';
 import type * as tree from './tree';
-
 
 const AST_URI = 'spec-command://file/ast.json';
 
-
 /**
- * Get the URIs of supported files from workspaces.
- * 
- * @returns Thenable that resolves to a set of URI strings.
- */
-async function findFilesInWorkspaces() {
-    const workspaceFolders = vscode.workspace.workspaceFolders;
-    const uriStringSet = new Set<string>();
-
-    if (workspaceFolders) {
-        for (const workspaceFolder of workspaceFolders) {
-            // Refer to `files.associations` configuration property.
-            const associations: Record<string, string> = Object.assign(
-                { '*.mac': 'spec-command' },
-                vscode.workspace.getConfiguration('files', workspaceFolder).get<Record<string, string>>('associations')
-            );
-
-            for (const [key, value] of Object.entries(associations)) {
-                const inclusivePattern = new vscode.RelativePattern(workspaceFolder, (key.includes('/') ? key : `**/${key}`));
-                if (value === 'spec-command') {
-                    for (const uri of await vscode.workspace.findFiles(inclusivePattern)) {
-                        uriStringSet.add(uri.toString());
-                    }
-                } else {
-                    for (const uri of await vscode.workspace.findFiles(inclusivePattern)) {
-                        uriStringSet.delete(uri.toString());
-                    }
-                }
-            }
-            const excludePatterns = vscode.workspace.getConfiguration('spec-command.workspace', workspaceFolder).get<string[]>('exclude', []);
-            for (const excludePattern of excludePatterns) {
-                const excludeUris = await vscode.workspace.findFiles(new vscode.RelativePattern(workspaceFolder, excludePattern));
-                // It seems `Set.prototype.difference()` is not available at the moment.
-                for (const excludeUri of excludeUris) {
-                    uriStringSet.delete(excludeUri.toString());
-                }
-            }
-        }
-    }
-    return uriStringSet;
-}
-
-type DocumentUpdateQuery = { type: 'Document', document: vscode.TextDocument };
-type FileUpdateQuery = { type: 'File', uri: vscode.Uri, diagnose: boolean };
-
-/**
- * A controller subclass that handles files and documents in the current workspace.
+ * A controller subclass that handles open documents.
  */
 export class DocumentController extends Controller<Promise<lang.FileParseData | undefined>> implements
     vscode.DefinitionProvider,
     vscode.DocumentSymbolProvider,
-    vscode.WorkspaceSymbolProvider,
     vscode.DocumentDropEditProvider,
     vscode.TextDocumentContentProvider {
 
-    private readonly diagnosticCollection: vscode.DiagnosticCollection;
-    private tokenSources: Map<string, vscode.CancellationTokenSource>;
-    public dictionaryParseResults: Map<string, lang.ParseResult<lang.DictionaryParseData>> | undefined;
+    private readonly diagnosticCollection = vscode.languages.createDiagnosticCollection('spec-command.document');
+    private readonly tokenSources = new Map<string, vscode.CancellationTokenSource>();
+
+    public dictionaryController: Controller<lang.ParseResult> | undefined;
+    public workspaceController: WorkspaceController | undefined;
 
     constructor(context: vscode.ExtensionContext) {
         super(context);
 
-        this.diagnosticCollection = vscode.languages.createDiagnosticCollection('spec-command');
-        this.tokenSources = new Map<string, vscode.CancellationTokenSource>();
-
-        const inspectSyntaxTreeCommandHandler = () => {
+        /** Handle `spec-command.inspectSyntaxTree` command. */
+        const inspectSyntaxTreeCallback = () => {
             const editor = vscode.window.activeTextEditor;
-            if (editor && editor.document.languageId === 'spec-command') {
+            if (editor && vscode.languages.match(lang.SELECTOR, editor.document)) {
                 const uri = vscode.Uri.parse(AST_URI).with({
                     query: editor.document.uri.toString(),
                     fragment: editor.document.version.toString(),
@@ -89,275 +42,117 @@ export class DocumentController extends Controller<Promise<lang.FileParseData | 
         const textDocumentDidChangeListener = (event: vscode.TextDocumentChangeEvent) => {
             const document = event.document;
             if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                this.runParseSessions([{ type: 'Document', document }]);
+                this.parseDocument(document);
             }
         };
 
         /** Handle `onDidOpenTextDocument` events. Language changes also trigger this event. */
         const textDocumentDidOpenListener = (document: vscode.TextDocument) => {
             if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                this.runParseSessions([{ type: 'Document', document }]);
+                this.parseDocument(document);
             }
         };
 
         /** Handle `onDidSaveTextDocument` events. */
         const textDocumentDidSaveListener = (document: vscode.TextDocument) => {
             if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                this.runParseSessions([{ type: 'Document', document }]);
+                this.parseDocument(document);
             }
         };
 
         /** Handle `onDidCloseTextDocument` events. Language changes also trigger this event. */
-        const textDocumentDidCloseListener = async (document: vscode.TextDocument) => {
+        const textDocumentDidCloseListener = (document: vscode.TextDocument) => {
             if (vscode.languages.match(lang.SELECTOR, document)) {
                 const uriString = document.uri.toString();
+                this._parseResults.delete(uriString);
+                this.diagnosticCollection.delete(document.uri);
 
-                // Check whether the file is in a workspace folder.
-                const filesInWorkspaces = await findFilesInWorkspaces();
-                if (filesInWorkspaces.has(uriString)) {
-                    // If file also exists in a workspace folder, delete tree and symbols.
-                    const result = await this.parseResults.get(uriString);
-                    if (result) {
-                        result.tree = undefined;
-                        result.symbols = undefined;
-                    }
-
-                    // Clear diagnostics if the `workspace.diagnoseProblem` setting is false. 
-                    const diagnoseInWorkspace = vscode.workspace.getConfiguration('spec-command.workspace', document).get<boolean>('diagnoseProblems', false);
-                    if (!diagnoseInWorkspace) {
-                        this.diagnosticCollection.delete(document.uri);
-                    }
-                } else {
-                    // If file does not exist in a workspace folder, clear all.
-                    this.parseResults.delete(uriString);
-                    this.diagnosticCollection.delete(document.uri);
-                }
+                // const config = vscode.workspace.getConfiguration('spec-command.workspace', document);
+                // const diagnoseWorkspace = config.get<boolean>('diagnoseProblems', false);
+                // if (!diagnoseWorkspace || !this.workspaceController?.allParseResults.has(uriString)) {
+                //     this.diagnosticCollection.delete(document.uri);
+                // }
             }
         };
 
         // const activeTextEditorDidChangeListener = (editor: vscode.TextEditor | undefined) => { };
 
-        // const fileDidCreateListener = async (event: vscode.FileCreateEvent) => { };
-
-        /** Handle `onDidRenameFiles` events. */
-        const fileDidRenameListener = async (event: vscode.FileRenameEvent) => {
-            const filesInWorkspaces = await findFilesInWorkspaces();
-            let oldUriStrings: string[] | undefined;
-            let newUriStrings: string[] | undefined;
-
-            for (const { oldUri, newUri } of event.files) {
-                const stat = await vscode.workspace.fs.stat(newUri);
-                if (stat.type === vscode.FileType.File) {
-                    oldUriStrings = [oldUri.toString()];
-                    if (filesInWorkspaces.has(newUri.toString())) {
-                        newUriStrings = [newUri.toString()];
-                    }
-                } else if (stat.type === vscode.FileType.Directory) {
-                    const oldDir = oldUri.toString() + '/';
-                    oldUriStrings = [...this.parseResults.keys()].filter(uriString => uriString.startsWith(oldDir));
-                    const newDir = newUri.toString() + '/';
-                    newUriStrings = [...filesInWorkspaces].filter(uriString => uriString.startsWith(newDir));
-                }
-            }
-
-            this.reflectFileOperationInCollections(oldUriStrings, newUriStrings);
-        };
-
-        /** Handle `onWillDeleteFiles` events. */
-        const fileWillDeleteListener = async (event: vscode.FileWillDeleteEvent) => {
-            for (const oldUri of event.files) {
-                const promise = vscode.workspace.fs.stat(oldUri).then(
-                    stat => {
-                        let oldUriStrings: string[] | undefined;
-                        if (stat.type === vscode.FileType.File) {
-                            oldUriStrings = [oldUri.toString()];
-                        } else if (stat.type === vscode.FileType.Directory) {
-                            const oldDir = oldUri.toString() + '/';
-                            oldUriStrings = [...this.parseResults.keys()].filter(uriString => uriString.startsWith(oldDir));
-                        }
-                        this.reflectFileOperationInCollections(oldUriStrings);
-                    }
-                );
-                event.waitUntil(promise);
-            }
-        };
-
-        /** Handle `onDidChangeConfiguration` events. */
-        const configurationDidChangeListener = (event: vscode.ConfigurationChangeEvent) => {
-            if (
-                event.affectsConfiguration('spec-command.workspace') ||
-                event.affectsConfiguration('files.associations') ||
-                event.affectsConfiguration('files.encoding') ||
-                event.affectsConfiguration('spec-command.problems.rules')
-            ) {
-                this.refreshCollections();
-            }
-        };
-
-        /** Handle `onDidChangeWorkspaceFolders` events. */
-        const workspaceFoldersDidChangeListener = (event: vscode.WorkspaceFoldersChangeEvent) => {
-            this.refreshCollections();
-        };
-
-        // Asynchronously scan files and refresh the collection.
-        this.refreshCollections();
-
         // Register providers and event handlers.
         context.subscriptions.push(
             // Register command handlers.
-            vscode.commands.registerCommand('spec-command.inspectSyntaxTree', inspectSyntaxTreeCommandHandler),
+            vscode.commands.registerCommand('spec-command.inspectSyntaxTree', inspectSyntaxTreeCallback),
 
-            // Register document-event listeners.
+            // Register event listeners.
             vscode.workspace.onDidChangeTextDocument(textDocumentDidChangeListener),
             vscode.workspace.onDidOpenTextDocument(textDocumentDidOpenListener),
             vscode.workspace.onDidSaveTextDocument(textDocumentDidSaveListener),
             vscode.workspace.onDidCloseTextDocument(textDocumentDidCloseListener),
             // vscode.window.onDidChangeActiveTextEditor(activeTextEditorDidChangeListener),
 
-            // Register file-event listeners.
-            // vscode.workspace.onDidCreateFiles(fileDidCreateListener),
-            vscode.workspace.onDidRenameFiles(fileDidRenameListener),
-            vscode.workspace.onWillDeleteFiles(fileWillDeleteListener),
-
-            // Register other event listeners.
-            vscode.workspace.onDidChangeConfiguration(configurationDidChangeListener),
-            vscode.workspace.onDidChangeWorkspaceFolders(workspaceFoldersDidChangeListener),
-
             // Register providers.
             vscode.languages.registerDefinitionProvider(lang.SELECTOR, this),
             vscode.languages.registerDocumentSymbolProvider(lang.SELECTOR, this),
-            vscode.languages.registerWorkspaceSymbolProvider(this),
             vscode.languages.registerDocumentDropEditProvider(lang.SELECTOR, this),
             vscode.workspace.registerTextDocumentContentProvider('spec-command', this),
 
             // Register diagnostic collection.
             this.diagnosticCollection,
         );
-    }
 
-    /**
-     * Update the database.
-     * @param oldUriStrings An iterable collection of file URIs of which metadata will be removed.
-     * @param newUriStrings An iterable collection of file URIs of which metadata will be created. The file should be filtered beforehand.
-     */
-    private reflectFileOperationInCollections(oldUriStrings?: Iterable<string>, newUriStrings?: Iterable<string>) {
-        // Clear data for old URIs.
-        if (oldUriStrings) {
-            for (const oldUriString of oldUriStrings) {
-                this.parseResults.delete(oldUriString);
-                this.diagnosticCollection.delete(vscode.Uri.parse(oldUriString));
+        // Parse all open documents here since the `onDidOpenTextDocument`
+        // event is not fired when the extension is activated by opening a file
+        // the extension supports.
+        // Since `parseDocument()` refers to the workspaceController, which is
+        // set after the constructor is called, we need to wait for the next
+        // tick of the event loop.
+        Promise.resolve().then(() => {
+            for (const document of vscode.workspace.textDocuments) {
+                if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
+                    this.parseDocument(document);
+                }
             }
-        }
-
-        // Parse files and store reference information for new URIs.
-        // Do nothing for opened document files because they are handled by
-        // `onDidOpenTextDocument` and `onDidCloseTextDocument` events.
-        if (newUriStrings) {
-            this.runMultipleParseSessions(newUriStrings, false);
-        }
-    }
-
-    /**
-     * Refresh the database by scanning files open in editor and other files in workspace folders.
-     */
-    private async refreshCollections() {
-        // Clear data.
-        this.parseResults.clear();
-        this.diagnosticCollection.clear();
-
-        // Parse files in workspaces.
-        return this.runMultipleParseSessions(await findFilesInWorkspaces(), true);
+        });
     }
 
     /**
      * Subroutine that collects information for code navigation/editing.
-     * Cancellation token is integrated.
      */
-    private async runParseSessions(queries: (FileUpdateQuery | DocumentUpdateQuery)[]) {
-        type SessionContainer = {
-            result: Promise<lang.FileParseData | undefined>,
-            diagnosticRules: lang.DiagnosticRules | undefined,
-            tokenSource?: vscode.CancellationTokenSource | undefined 
-        };
-        const updatedSessionMap: Map<string, SessionContainer> = new Map();
+    private async parseDocument(document: vscode.TextDocument) {
+        const uriString = document.uri.toString();
+        const config = vscode.workspace.getConfiguration('spec-command.problems', document);
+        const diagnosticRules = config.get('rules', lang.defaultDiagnosticRules);
 
-        // Run workspace-independent analysis (IOW, analysis that does not use symbols defined in other files).
-        for (const query of queries) {
-            let uri: vscode.Uri;
-            let diagnose: boolean;
-            if (query.type === 'Document') {
-                uri = query.document.uri;
-                diagnose = true;
-            } else {
-                uri = query.uri;
-                diagnose = query.diagnose;
-            }
-            const uriString = uri.toString();
-            const diagnosticRules = diagnose ? vscode.workspace.getConfiguration('spec-command.problems', uri).get('rules', lang.defaultDiagnosticRules) : undefined;
+        // If the previous session for a file is still runnning, cancel it.
+        this.tokenSources.get(uriString)?.cancel();
 
-            // If the previous session for a file is still runnning, cancel it.
-            this.tokenSources.get(uriString)?.cancel();
-
-            // Create a new update session and start to analyze.
-            const tokenSource = new vscode.CancellationTokenSource();
-            const result = (query.type === 'Document') ?
-                Promise.resolve().then(() => analyzeDocumentContent(query.document.getText(), diagnosticRules, true, tokenSource.token)) :
-                analyzeContentOfUri(query.uri, diagnosticRules, false, tokenSource.token);
+        // Create a new update session and start to analyze.
+        const tokenSource = new vscode.CancellationTokenSource();
+        const session = Promise.resolve(
+            analyzeDocumentContent(document.getText(), diagnosticRules, true, tokenSource.token)
+        ).finally(() => {
             // Attach a callback that will clean the cancellation token when update is finished.
-            result.finally(() => {
-                tokenSource.dispose();
-                this.tokenSources.delete(uriString);
-            });
-            this.parseResults.set(uriString, result);
-            this.tokenSources.set(uriString, tokenSource);
-            updatedSessionMap.set(uriString, { result, diagnosticRules, tokenSource });
-        }
+            tokenSource.dispose();
+            this.tokenSources.delete(uriString);
+        });
+
+        this._parseResults.set(uriString, session);
+        this.tokenSources.set(uriString, tokenSource);
 
         // Run analysis that uses symbols in other files.
         // First, wait for completion of workspace-independent analysis.
         // let settledResults = await Promise.allSettled([...updatedSessionMap.values()].map(session => session.result));
         // settledResults = settledResults.filter(settledResult => settledResult.status === 'fulfilled');
+        await this.workspaceController?.coreParseReady;
         const referenceBooks = await this.mergedReferenceBooks();
 
-        for (const [uriString, container] of updatedSessionMap) {
-            const uri = vscode.Uri.parse(uriString);
-            const result = await container.result;
-            if (result) {
-                const diagnostics = analyzeDocumentContent2(result, container.diagnosticRules, referenceBooks, container.tokenSource?.token);
-                this.diagnosticCollection.set(uri, diagnostics);
-            } else {
-                this.diagnosticCollection.set(uri, []);
-            }
+        const uri = vscode.Uri.parse(uriString);
+        const result = await session;
+        if (result) {
+            const diagnostics = analyzeDocumentContent2(result, diagnosticRules, referenceBooks, tokenSource?.token);
+            this.diagnosticCollection.set(uri, diagnostics);
+        } else {
+            this.diagnosticCollection.set(uri, []);
         }
-    }
-
-    /**
-     * Subroutine to parse the contents of multiple files specified by URIs.
-     */
-    private runMultipleParseSessions(targetUriStrings: Iterable<string>, includeFilesInEditor: boolean) {
-        const uriStringsNotInEditor: string[] = [...targetUriStrings];
-        const queries: (FileUpdateQuery | DocumentUpdateQuery)[] = [];
-
-        for (const document of vscode.workspace.textDocuments) {
-            if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                const index = uriStringsNotInEditor.indexOf(document.uri.toString());
-                if (index !== -1) {
-                    if (includeFilesInEditor) {
-                        queries.push({ type: 'Document', document });
-                    }
-                    uriStringsNotInEditor.splice(index, 1);
-                }
-            }
-        }
-
-        for (const uriString of uriStringsNotInEditor) {
-            const uri = vscode.Uri.parse(uriString);
-            const diagnose = vscode.workspace.getConfiguration('spec-command.workspace', uri).get<boolean>('diagnoseProblems', false);
-            // const diagnosticRules = diagnose ? vscode.workspace.getConfiguration('spec-command.problems', uri).get('rules', lang.defaultDiagnosticRules) : undefined;
-            queries.push({ type: 'File', uri, diagnose });
-        }
-
-        return this.runParseSessions(queries);
     }
 
     /**
@@ -368,7 +163,7 @@ export class DocumentController extends Controller<Promise<lang.FileParseData | 
      */
     private runLocalParseSession(document: vscode.TextDocument, position: vscode.Position) {
         // Update the database for local variables for the current cursor position.
-        const session = Promise.resolve().then(() => this.parseResults.get(document.uri.toString()));
+        const session = Promise.resolve(this.filteredParseResults.get(document.uri.toString()));
         if (session) {
             const promise = session.then(
                 parseResult => {
@@ -377,10 +172,10 @@ export class DocumentController extends Controller<Promise<lang.FileParseData | 
                     };
                 }
             );
-            this.parseResults.set(lang.ACTIVE_FILE_URI, promise);
+            this._parseResults.set(lang.ACTIVE_FILE_URI, promise);
             return promise;
         } else {
-            this.parseResults.delete(lang.ACTIVE_FILE_URI);
+            this._parseResults.delete(lang.ACTIVE_FILE_URI);
             return undefined;
         }
     }
@@ -393,7 +188,11 @@ export class DocumentController extends Controller<Promise<lang.FileParseData | 
     private async mergedReferenceBooks() {
         const refBooks: lang.ReferenceBook[] = [];
         // dictionaryParseSessionMap is set after the constructor is called, so it is safe to use the non-null assertion operator.
-        const promises = [...this.parseResults.values(), ...this.dictionaryParseResults!.values()];
+        const promises = [
+            ...this.filteredParseResults.values(),
+            ...(this.dictionaryController?.filteredParseResults.values() ?? []),
+            ...(this.workspaceController?.filteredParseResults.values() ?? []),
+        ];
 
         const settledResults = await Promise.allSettled(promises);
         for (const settledResult of settledResults) {
@@ -454,7 +253,7 @@ export class DocumentController extends Controller<Promise<lang.FileParseData | 
 
         // Seek the identifier.
         const locations: vscode.Location[] = [];
-        for (const [uriString, result] of this.parseResults.entries()) {
+        for (const [uriString, result] of this.filteredParseResults.entries()) {
             const uri = (uriString === lang.ACTIVE_FILE_URI) ? document.uri : vscode.Uri.parse(uriString);
 
             // Scan all types of symbols in the database of the respective files.
@@ -470,49 +269,9 @@ export class DocumentController extends Controller<Promise<lang.FileParseData | 
 
     // Required implementation of `vscode.DocumentSymbolProvider`.
     public async provideDocumentSymbols(document: vscode.TextDocument, token: vscode.CancellationToken): Promise<vscode.SymbolInformation[] | vscode.DocumentSymbol[] | undefined> {
-        if (token.isCancellationRequested) { return; }
-
-        return (await this.parseResults.get(document.uri.toString()))?.symbols;
+        return (await this.filteredParseResults.get(document.uri.toString()))?.symbols;
     }
 
-    // Required implementation of `vscode.WorkspaceSymbolProvider`.
-    // This function looks for all symbol definitions that matched with `query` from the workspace.
-    public async provideWorkspaceSymbols(query: string, token: vscode.CancellationToken): Promise<vscode.SymbolInformation[] | undefined> {
-        if (token.isCancellationRequested) { return; }
-
-        // Quit when the query is not empty and contains characters not allowed in an identifier.
-        if (!/^[a-zA-Z0-9_]*$/.test(query)) { return; }
-
-        // Create a regular expression that filters symbols from `query`.
-        // e.g., 'abc' => /a.*b.*c/i
-        // const regExp = new RegExp(query.replace(/(?=[_A-Z])/g, '.*'), 'i');
-        const regExp = new RegExp(query.split('').join('.*'), 'i');
-
-        // Collect symbols defined in workspaces.
-        const symbols: vscode.SymbolInformation[] = [];
-        for (const [uriString, result] of this.parseResults.entries()) {
-            // Skip storage for local variables.
-            if (uriString === lang.ACTIVE_FILE_URI) { continue; }
-
-            const uri = vscode.Uri.parse(uriString);
-            const refBook = (await result)?.refBook;
-
-            // Quit if cancelled and skip if symbol is not found in the file.
-            if (token.isCancellationRequested) { return; }
-            if (refBook === undefined) { continue; }
-
-            // Find all items from each storage.
-            for (const [identifier, refItem] of refBook.entries()) {
-                if ((query.length === 0 || regExp.test(identifier)) && refItem.location) {
-                    const name = (refItem.category === 'function') ? identifier + '()' : identifier;
-                    const location = new vscode.Location(uri, lang.convertRange(refItem.location));
-                    const symbolKind = lang.getSymbolKindForCategory(refItem.category);
-                    symbols.push(new vscode.SymbolInformation(name, symbolKind, '', location));
-                }
-            }
-        }
-        return symbols;
-    }
 
     // Required implementation of `vscode.DocumentDropEditProvider`.
     // This function is called when a file is dropped into the editor.
@@ -566,13 +325,7 @@ export class DocumentController extends Controller<Promise<lang.FileParseData | 
     }
 }
 
-async function analyzeContentOfUri(uri: vscode.Uri, diagnosticRules: lang.DiagnosticRules | undefined, isInEditor: boolean, token: vscode.CancellationToken): Promise<lang.FileParseData | undefined> {
-    const uint8Array = await vscode.workspace.fs.readFile(uri);
-    const content = await vscode.workspace.decode(uint8Array, { uri });
-    return analyzeDocumentContent(content, diagnosticRules, isInEditor, token);
-}
-
-function analyzeDocumentContent(content: string, diagnosticRules: lang.DiagnosticRules | undefined, isInEditor: boolean, token: vscode.CancellationToken): lang.FileParseData | undefined {
+export function analyzeDocumentContent(content: string, diagnosticRules: lang.DiagnosticRules | undefined, isInEditor: boolean, token: vscode.CancellationToken): lang.FileParseData | undefined {
     if (token.isCancellationRequested) { return undefined; }
 
     let tree: tree.Program;
@@ -609,7 +362,7 @@ function analyzeDocumentContent(content: string, diagnosticRules: lang.Diagnosti
     }
 }
 
-function analyzeDocumentContent2(parseResult: lang.FileParseData, diagnosticRules: lang.DiagnosticRules | undefined, referenceBooks: readonly lang.ReferenceBook[], token: vscode.CancellationToken | undefined) {
+export function analyzeDocumentContent2(parseResult: lang.FileParseData, diagnosticRules: lang.DiagnosticRules | undefined, referenceBooks: readonly lang.ReferenceBook[], token: vscode.CancellationToken | undefined) {
     if (token && token.isCancellationRequested) { return undefined; }
 
     if (parseResult.tree && diagnosticRules) {

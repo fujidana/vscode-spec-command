@@ -26,8 +26,22 @@ export abstract class Controller<T extends lang.ParseResult> implements
     vscode.HoverProvider,
     vscode.SignatureHelpProvider {
 
-    public readonly parseResults: Map<string, T> = new Map();
+    protected readonly _parseResults: Map<string, T> = new Map();
     protected specVersion: SemVer;
+
+    /** 
+     * Return the parse results used for code hinting. 
+     * 
+     * Subclasses may override this method to filter the results used for code hinting.
+     */
+    public get filteredParseResults(): ReadonlyMap<string, T> {
+        return this._parseResults;
+    }
+
+    /** Return all parse results. Subclasses should not override this method. */
+    public get parseResults(): ReadonlyMap<string, T> {
+        return this._parseResults;
+    }
 
     constructor(context: vscode.ExtensionContext) {
         this.specVersion = new SemVer(vscode.workspace.getConfiguration('spec-command').get<string>('specVersion', '6.13.4'));
@@ -61,7 +75,7 @@ export abstract class Controller<T extends lang.ParseResult> implements
         const suppressDescription = config['completionItem.label.description'] ?? false;
         const completionItems: lang.CompletionItem[] = [];
 
-        for (const [uriString, result] of this.parseResults) {
+        for (const [uriString, result] of this.filteredParseResults) {
             const refBook = (await result)?.refBook;
             if (token.isCancellationRequested) { return; }
 
@@ -107,7 +121,7 @@ export abstract class Controller<T extends lang.ParseResult> implements
 
         // Find the symbol information about the symbol.
         const label = typeof completionItem.label === 'string' ? completionItem.label : completionItem.label.label;
-        const refItem = (await this.parseResults.get(refUriString))?.refBook.get(label);
+        const refItem = (await this.filteredParseResults.get(refUriString))?.refBook.get(label);
         if (token.isCancellationRequested) { return; }
 
         // Quit if the symbol is not found in the file.
@@ -153,7 +167,7 @@ export abstract class Controller<T extends lang.ParseResult> implements
         // Start to seek if the selection is a proper identifier.
         const contents: vscode.MarkdownString[] = [];
 
-        for (const [uriString, result] of this.parseResults.entries()) {
+        for (const [uriString, result] of this.filteredParseResults.entries()) {
             const refItem = (await result)?.refBook.get(selectorName);
             if (token.isCancellationRequested) { return; }
 
@@ -193,7 +207,7 @@ export abstract class Controller<T extends lang.ParseResult> implements
         const config = vscode.workspace.getConfiguration('spec-command.suggest').get<SuppressMessagesConfig>('suppressMessages', suppressMessagesConfig);
         const truncationLevel = config['signatureHelp.signatures.documentation'] === true ? TruncationLevel.paragraph : TruncationLevel.full;
 
-        for (const result of this.parseResults.values()) {
+        for (const result of this.filteredParseResults.values()) {
             const refItem = (await result)?.refBook.get(signatureHint.signature);
             if (token.isCancellationRequested) { return; }
 

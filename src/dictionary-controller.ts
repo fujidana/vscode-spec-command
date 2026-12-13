@@ -33,7 +33,7 @@ const SNIPPET_TEMPLATES: Record<string, string> = {
 export class DictionaryController extends Controller<Promise<lang.DictionaryParseData | undefined>> implements vscode.TextDocumentContentProvider {
     private readonly dataStorageParams: { memento: vscode.Memento; scope: 'global' | 'workspace'; label: string }[];
 
-    public fileParseResults: Map<string, lang.ParseResult<lang.FileParseData>> | undefined;
+    public workspaceController: Controller<lang.ParseResult> | undefined;
 
     constructor(context: vscode.ExtensionContext) {
         super(context);
@@ -45,7 +45,7 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
 
         // Load built-in symbol database from a JSON file bundled in the extension.
         const dictionary = loadDictionary(vscode.Uri.joinPath(context.extensionUri, 'syntaxes', 'spec-command.scdict.json'));
-        this.parseResults.set(BUILTIN_DICT_URI, dictionary);
+        this._parseResults.set(BUILTIN_DICT_URI, dictionary);
 
         // Load user-defined symbol database from the global (user) and workspace state.
         this.loadUserDefinedDictionaries(false);
@@ -114,37 +114,37 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
 
             // Create a URI for the selected dictionary and ask the application to open it.
             // For the extension to recognize the content as a markdown document, append ".md" suffix to the URI path.
-            let uri: vscode.Uri | undefined;
+            let uri: vscode.Uri;
             if (selectedItem.scope === 'extension') {
-                if (selectedItem.label === '[builtins]') {
-                    uri = vscode.Uri.parse(BUILTIN_DICT_URI + '.md');
-                }
+                uri = vscode.Uri.parse(BUILTIN_DICT_URI + '.md');
             } else if (selectedItem.scope === 'global') {
                 uri = vscode.Uri.parse(GLOBAL_DICT_BASEURI + '/' + selectedItem.label + '.md');
             } else if (selectedItem.scope === 'workspace') {
                 uri = vscode.Uri.parse(WORKSPACE_DICT_BASEURI + '/' + selectedItem.label + '.md');
+            } else {
+                return; // Exit if the scope is invalid (should not happen).
             }
 
-            // If the URI is created successfully, open it with the preview mode according to the user setting.
-            if (uri) {
-                uri = uri.with({ query: 'dictionaryPreview' });
+            // Open the URI in the editor with the appropriate view option
+            // based on the user's configuration.
+            uri = uri.with({ query: 'dictionaryPreview' });
 
-                type DictionaryPreviewOption = 'markdown' | 'preview' | 'markdown+preview';
-                const option = vscode.workspace.getConfiguration('spec-command').get<DictionaryPreviewOption>('dictionaryPreview', 'preview');
+            type DictionaryPreviewOption = 'markdown' | 'preview' | 'markdown+preview';
+            const option = vscode.workspace.getConfiguration('spec-command').get<DictionaryPreviewOption>('dictionaryPreview', 'preview');
 
-                if (option === 'preview') {
-                    // Show preview directly without showing the source markdown document.
-                    // While not documented (AFAIK), the 'markdown.showPreview' command can accept a URI as an argument to specify which document to preview.
-                    await vscode.commands.executeCommand('markdown.showPreview', uri);
-                    return;
-                } else if (option === 'markdown' || option === 'markdown+preview') {
-                    // Show the source markdown document.
-                    // If the option is 'markdown+preview', also show the preview.
-                    await vscode.window.showTextDocument(uri, { preview: false });
-                    if (option === 'markdown+preview') {
-                        await vscode.commands.executeCommand('markdown.showPreview');
-                    }
-                }
+            if (option === 'preview') {
+                // Show the preview only, without the source.
+                // While not documented (AFAIK), 'markdown.showPreview' command
+                // can accept a URI of a source document as the first argument.
+                await vscode.commands.executeCommand('markdown.showPreview', uri);
+                return;
+            } else if (option === 'markdown') {
+                // Show the source markdown document.
+                await vscode.window.showTextDocument(uri, { preview: false });
+            } else if (option === 'markdown+preview') {
+                // Show the source markdown document and the preview.
+                await vscode.window.showTextDocument(uri, { preview: false });
+                await vscode.commands.executeCommand('markdown.showPreview');
             }
         };
 
@@ -186,8 +186,8 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
                 // Else, create an empty dictionary.
                 const refBookEntries: [string, lang.ReferenceItem][] = [];
 
-                if (selectedItem.template === 'workspaceSymbols' && this.fileParseResults) {
-                    for (const [uriString, result] of this.fileParseResults.entries()) {
+                if (selectedItem.template === 'workspaceSymbols' && this.workspaceController) {
+                    for (const [uriString, result] of this.workspaceController.parseResults.entries()) {
                         // Local variables are not exported.
                         if (uriString === lang.ACTIVE_FILE_URI) { continue; }
 
@@ -294,7 +294,7 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
             if (flag === vscode.l10n.t('OK')) {
                 try {
                     const dictParserResult = lang.convertFromCategorizedDictionary(obj);
-                    this.parseResults.set(uriString, Promise.resolve(dictParserResult));
+                    this._parseResults.set(uriString, Promise.resolve(dictParserResult));
                 } catch (error) {
                     const errorMessage = error instanceof Error ? error.message : String(error);
                     vscode.window.showErrorMessage(vscode.l10n.t('Failed to convert dictionary. {0}', errorMessage));
@@ -362,7 +362,7 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
                     dict => dict.identifier !== selectedItem.label
                 );
                 memento.update('dictionaries', dictionaries);
-                this.parseResults.delete(uriString);
+                this._parseResults.delete(uriString);
 
                 // [spec-command specific code]
                 this.updateSnippetRefBook();
@@ -479,7 +479,7 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
             }
         }
 
-        this.parseResults.set(SETTING_DICT_URI, Promise.resolve({ identifier: 'setting', scope: 'extension', refBook }));
+        this._parseResults.set(SETTING_DICT_URI, Promise.resolve({ identifier: 'setting', scope: 'extension', refBook }));
     }
 
     /**
@@ -490,17 +490,18 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
         // Collect motor and counter mnemonics from setting and user-defined dictionaries.
         const counterMnemonics: string[] = [];
         const motorMnemonics: string[] = [];
-        const parseResults = await Promise.all(
-            [...this.parseResults.entries()].filter(
-                ([uriString, _session]) => uriString === SETTING_DICT_URI || uriString.startsWith(GLOBAL_DICT_BASEURI) || uriString.startsWith(WORKSPACE_DICT_BASEURI)
-            ).map(
-                ([_uriString, session]) => session
-            )
-        );
-        for (const parseResult of parseResults) {
-            if (!parseResult) { continue; }
+        const promises: Promise<lang.ParseData | undefined>[] = [];
+        for (const [uriString, result] of this._parseResults.entries()) {
+            if (uriString === SETTING_DICT_URI || uriString.startsWith(GLOBAL_DICT_BASEURI) || uriString.startsWith(WORKSPACE_DICT_BASEURI)) {
+                promises.push(result);
+            }
+        }
+        const results = await Promise.all(promises);
 
-            for (const [key, item] of parseResult.refBook) {
+        for (const result of results) {
+            if (!result) { continue; }
+
+            for (const [key, item] of result.refBook) {
                 if (item.category === 'counter') {
                     counterMnemonics.push(key);
                 } else if (item.category === 'motor') {
@@ -535,7 +536,7 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
                 refBook.set(key, { signature, description, snippet, category: 'snippet' });
             }
         }
-        this.parseResults.set(SNIPPET_DICT_URI, Promise.resolve({ identifier: 'snippets', scope: 'extension', refBook }));
+        this._parseResults.set(SNIPPET_DICT_URI, Promise.resolve({ identifier: 'snippets', scope: 'extension', refBook }));
     }
 
     /**
@@ -552,8 +553,11 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
         for (const { scope, memento } of dataStorageParams) {
             const baseUriString = scope === 'global' ? GLOBAL_DICT_BASEURI : WORKSPACE_DICT_BASEURI;
             if (clearExisting) {
-                const urisToRemove = [...this.parseResults.keys()].filter(uriString => uriString.startsWith(baseUriString + '/'));
-                urisToRemove.forEach(uriString => this.parseResults.delete(uriString));
+                for (const uriString of this._parseResults.keys()) {
+                    if (uriString.startsWith(baseUriString + '/')) {
+                        this._parseResults.delete(uriString);
+                    }
+                }
             }
 
             let dictionariesInclude: string[];
@@ -574,10 +578,8 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
                 if (dict && typeof dict === 'object' && 'kind' in dict && dict.kind === 'spec-command.dictionary' && 'identifier' in dict && typeof dict.identifier === 'string') {
                     if (dictionariesInclude.length === 0 || dictionariesInclude.includes(dict.identifier)) {
                         const uriString = baseUriString + '/' + dict.identifier;
-                        const result = Promise.resolve().then(() =>
-                            lang.convertFromCategorizedDictionary(dict as lang.CategorizedDictionary)
-                        );
-                        this.parseResults.set(uriString, result);
+                        const dictData = lang.convertFromCategorizedDictionary(dict as lang.CategorizedDictionary);
+                        this._parseResults.set(uriString, Promise.resolve(dictData));
                     }
                 }
             }
@@ -640,25 +642,26 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
             return mdText;
         };
 
-        if (token.isCancellationRequested) { return undefined; }
-
-        // The URI must have the following format: 'spec-command://{extension|global|workspace}/{identifier}.md?dictionaryPreview'
+        // The URI must have the following format:
+        // 'spec-command://{extension|global|workspace}/{identifier}.md?dictionaryPreview'
         if (uri.scheme !== 'spec-command' || uri.query !== 'dictionaryPreview' || !uri.path.endsWith('.md')) {
             return undefined;
         }
 
-        // Create a URI string for the dictionary by removing the '.md' suffix and query part from the URI,
+        // Create a URI string for the source code and get the parseing result for it.
         let uriString = uri.with({ query: '' }).toString(); // Remove the query part.
         uriString = uriString.substring(0, uriString.length - 3); // Remove '.md' suffix.
         if (uriString !== BUILTIN_DICT_URI && !uriString.startsWith(GLOBAL_DICT_BASEURI) && !uriString.startsWith(WORKSPACE_DICT_BASEURI)) {
             return undefined;
         }
+        const result = await this._parseResults.get(uriString);
+        if (token.isCancellationRequested) { return undefined; }
 
-        // Check if the parser result for the URI is available.
-        const result = await this.parseResults.get(uriString);
+        // Skip if parsing failed.
         if (!result) { return undefined; }
 
-        // Convert the parser result into a categorized dictionary and generate Markdown text for the preview.
+        // Convert the parsing result into a categorized dictionary and
+        // generate Markdown text for the preview.
         const dictionary = lang.convertToCategorizedDictionary(result);
 
         // Add heading for the dictionary.
