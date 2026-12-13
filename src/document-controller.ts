@@ -57,7 +57,7 @@ type FileUpdateQuery = { type: 'File', uri: vscode.Uri, diagnose: boolean };
 /**
  * A controller subclass that handles files and documents in the current workspace.
  */
-export class FileController extends Controller<Promise<lang.FileParseData | undefined>> implements
+export class DocumentController extends Controller<Promise<lang.FileParseData | undefined>> implements
     vscode.DefinitionProvider,
     vscode.DocumentSymbolProvider,
     vscode.WorkspaceSymbolProvider,
