@@ -6,7 +6,24 @@ All notable changes to the `fujidana.spec-command` VS Code extension will be doc
 
 ## [Unreleased]
 
-## [2.2.1] -- 2025-11-09
+## [2.3.0] -- 2026-12-15
+
+### Added
+
+- Add a template option for the "Show User-Defined Dictionary in Editor" command to create dictionaries based on symbols  in open documents. PR [#67](https://github.com/fujidana/vscode-spec-command/issues/67).
+
+### Changed
+
+- Refactor the codebase on a large scale, which improves responsiveness—such as providing code hints for open documents without waiting for a full workspace file scan. PR [#65](https://github.com/fujidana/vscode-spec-command/pull/65).
+  - Deprecate `spec-command.workspace.diagnoseProblems` setting.
+- Apply JSON schema validation without requiring a `$schema` property declaration in JSON files. PR [#61](https://github.com/fujidana/vscode-spec-command/pull/61).
+- Delete deprecated `spec-command.terminal.filePathPrefix` setting.
+
+### Fixed
+
+- Fix parsing data update problems during renames and file addtions. PR [#66](https://github.com/fujidana/vscode-spec-command/pull/66).
+
+## [2.2.1] -- 2026-11-09
 
 ### Added
 
@@ -17,17 +34,17 @@ All notable changes to the `fujidana.spec-command` VS Code extension will be doc
 - Raise the minimum VS Code version to 1.140.0.
 - Bump `semver` dependency to 7.8.6.
 
-## [2.2.0] -- 2025-07-31
+## [2.2.0] -- 2026-07-31
 
 ### Changed
 
 - Raise the minimum VS Code version to 1.125.0.
 - Bump `semver` dependency to 7.8.5.
 - Change the internal implementation of the _User-Defined Dictionaries Setting Sync_ feature. Issue [#51](https://github.com/fujidana/vscode-spec-command/issues/51).
-  - Remove `spec-command.syncDictionaries` setting.
+  - Deprecate `spec-command.syncDictionaries` setting.
   - Add `spec-command.suggest.dictionariesInclude` setting.
 
-## [2.1.1] -- 2025-05-20
+## [2.1.1] -- 2026-05-20
 
 ### Changed
 
@@ -35,7 +52,7 @@ All notable changes to the `fujidana.spec-command` VS Code extension will be doc
 - Bump `semver` dependency to 7.8.0.
 - Change the behavior of the _User-Defined Dictionaries Setting Sync_ feature (still experimental).
 
-## [2.1.0] -- 2025-05-02
+## [2.1.0] -- 2026-05-02
 
 ### Added
 
@@ -517,7 +534,8 @@ All notable changes to the `fujidana.spec-command` VS Code extension will be doc
   - syntax highlighting
   - code snippets
 
-[Unreleased]: https://github.com/fujidana/vscode-spec-command/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/fujidana/vscode-spec-command/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/fujidana/vscode-spec-command/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/fujidana/vscode-spec-command/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/fujidana/vscode-spec-command/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/fujidana/vscode-spec-command/compare/v2.1.0...v2.1.1

@@ -1,11 +1,11 @@
-# __spec__ Command Extension for Visual Studio Code
+# VS Code Extension for __spec__ Command Files (Macros)
 
 <!-- markdownlint-disable line-length fenced-code-language -->
 
 !NOTE: The mechanism to use user-defined dictionaries was totally revamped since v2.0.0. See [User-Defined Dictionaries](#user-defined-dictionaries) section below and [CHANGELOG.md](CHANGELOG.md) for the new mechanism.
 
-The extension is designed to assist editing __spec__ command files with Visual Studio Code.
-__spec__ command files referred to here are also called __spec__ macro files and __spec__ script files; they are typically loaded by `qdo` or `qdofile()` after a user writes macros and functions in them.
+The extension is designed to assist editing __spec__ command files with Visual Studio Code (VS Code).
+The __spec__ command files referred to here are also known as __spec__ macro files or __spec__ script files; they are typically loaded by `qdo` or `qdofile()` after a user writes macros and functions in them.
 
 While `qdo` or `qdofile()` does not care about the filename extension, most command files installed with __spec__ are named `*.mac` (e.g., `SPECD/standard.mac`).
 Therefore, this VS Code extension treats `.mac` as the file extension of __spec__ command files (language identifier: `spec-command`).
@@ -21,8 +21,8 @@ Read [Language Support in Visual Studio Code](https://code.visualstudio.com/docs
 
 _cited from [CSS - Certified Scientific Software](https://www.certif.com) homepage._
 
-Note that the extension is not the official one developed by Certified Scientific Software.
-Use [GitHub issues](https://github.com/fujidana/vscode-spec-command/issues) for bug reports and feature requests about the extension.
+This is not an official extension developed by Certified Scientific Software.
+For bug reports and feature requests regarding this extension, please open an issue on [GitHub Issues](https://github.com/fujidana/vscode-spec-command/issues).
 
 ## Features
 
@@ -105,7 +105,8 @@ Users can provide user-defined dictionaries to add custom symbols for code compl
 Motors and counters can be added here, in addition to the settings.
 
 The extension stores dictionaries in either the _Global State_ or _Workspace State_.
-When a dictionary is stored in the former state, defined symbols are available across all workspaces; when in the latter state, only in the workspace.
+Symbols defined in the _Global State_ dictionaries are available across all workspaces; those in the _Workspace State_ dictionaries are available only in the workspace.
+Dictionaries in the _Global State_ are synchronized across PCs, via VS Code's _Settings Sync_ feature.
 
 Use the following commands to manage user-defined dictionaries:
 
@@ -113,25 +114,21 @@ Use the following commands to manage user-defined dictionaries:
 * "Show User-Defined Dictionary in Editor" (`spec-command.showDictionarySource`)
 * "Register Editor Content as User-Defined Dictionary" (`spec-command.registerDictionary`)
 * "Delete User-Defined Dictionary" (`spec-command.deleteDictionary`)
+* "Reload User-Defined Dictionaries" (`spec-command.reloadDictionaries`)
 
 "Show User-Defined Dictionary in Editor" command can also be used to create a new user-defined dictionary from command files in the workspace.
-As a starting point to create a dictionary, it is recommended to use this command.
+Try this command as a starting point to create a dictionary.
 After editing the content, use "Register Editor Content as User-Defined Dictionary" command to send it to the global/workspace state.
 
 The dictionary content is expected to be a JSON object conforming to the schema the extension provides.
-If you want to save a copy of the dictionary, it is recommended to set a file name ending with `.scdict.json`, then VS Code will automatically validate it against the schema.
-Otherwise, to let VS Code validate the content, the JSON object should have `$schema` property whose value is either the local path to the schema file bundled in the installed extension or the online URI shown below:
-
-[https://raw.githubusercontent.com/fujidana/vscode-spec-command/refs/heads/master/schema/scdict.schema.json](https://raw.githubusercontent.com/fujidana/vscode-spec-command/refs/heads/master/schema/scdict.schema.json)
-
-To let VS Code use the online schema, add `https://raw.githubusercontent.com/fujidana/` to the [json.schemaDownload.trustedDomains](vscode://settings/json.schemaDownload.trustedDomains) setting.
+If you want to save a copy of the dictionary, it is strongly recommended to set a file name ending with `.scdict.json`, then VS Code will automatically validate it against the schema.
 
 ## Known Issues
 
 * Syntax check by this extension has small differences with actual __spec__ interpreters.
 * Statement continuation by putting a backslash at the end of the line is not fully supported in syntax highlighting.
 
-Also read [GitHub issues](https://github.com/fujidana/vscode-spec-cmmand/issues).
+Also read [GitHub Issues](https://github.com/fujidana/vscode-spec-cmmand/issues).
 
 ## Release Notes
 
@@ -139,11 +136,13 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ## Acknowledgements
 
-The extension relies on various npm packages.
-Thanks to the authors of these packages.
-
-The licenses of the software embedded into the extension's code after minification by `esbuild` are shown in [ThirdPartyNotices.txt](ThirdPartyNotices.txt).
+Several open-source libraries are bundeled with the extension.
+Their licenses are listed in [ThirdPartyNotices.txt](ThirdPartyNotices.txt).
+Also many other open-source libraries are used during development.
+Special thanks to the authors and maintainers of these projects!
 
 ## Contributing
 
-The extension is open to contributions. Create an issue in [GitHub Issues](https://github.com/fujidana/vscode-spec-command/issues) for a bug report or a feature request. If you want to contribute code, please read [CONTRIBUTING.md](CONTRIBUTING.md).
+The extension is open to contributions.
+Open an issue on [GitHub Issues](https://github.com/fujidana/vscode-spec-command/issues) for bug reports and feature requests.
+If you want to contribute code, please read [CONTRIBUTING.md](CONTRIBUTING.md).

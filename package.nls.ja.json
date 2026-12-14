@@ -24,6 +24,5 @@
 	"configuration.spec-command.workspace.exclude.description": "コードナビゲーションと補完のために行われるワークスペース内のスキャンから除外するファイルの [glob パターン](https://code.visualstudio.com/docs/editor/glob-patterns) を指定します。",
 	"configuration.spec-command.workspace.diagnoseProblems.description": "ワークスペース内の開いていないファイルの診断結果を「問題」ビューに表示するかを制御します。",
 	"configuration.spec-command.problems.rules.description": "構文チェックに追加のルールを適用します。",
-	"configuration.spec-command.terminal.filePathPrefix.description": "ファイルがエディターにドロップされたときに使用されるファイルパスのプレフィックスを指定します。このオプションは、「ターミナル」ビューで実行されている __spec__ の作業ディレクトリがワークスペースフォルダーとは異なる場合に役に立ちます。",
 	"capabilities.untrustedWorkspaces.description": "信頼されていないワークスペースでは \"spec-command.suggest.symbolFile\" 設定項目は安全上の理由から無効化されます。"
 }

@@ -24,6 +24,5 @@
 	"configuration.spec-command.workspace.exclude.description": "Configures [glob patterns](https://code.visualstudio.com/docs/editor/glob-patterns) for files to be excluded from scanning in a workspace for code navigation and completion.",
 	"configuration.spec-command.workspace.diagnoseProblems.description": "Controls whether diagnostic results of unopened files in a workspace are listed in 'Problems' view.",
 	"configuration.spec-command.problems.rules.description": "Applies additional rules for syntax checking.",
-	"configuration.spec-command.terminal.filePathPrefix.description": "Specifies a file path prefix used when a file is dropped on the editor. This option is useful for case in which the working directory of __spec__ running in a 'Terminal' view is different from the workspace folder.",
 	"capabilities.untrustedWorkspaces.description": "The \"spec-command.suggest.symbolFile\" configuration setting is disabled in untrusted workspaces for safety reasons."
 }
