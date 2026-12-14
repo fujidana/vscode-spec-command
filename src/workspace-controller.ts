@@ -39,43 +39,44 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
 
         /** Handle `onDidRenameFiles` events. */
         const fileDidRenameListener = async (event: vscode.FileRenameEvent) => {
-            const filesInWorkspaces = await findFilesInWorkspaces();
-            let oldUriStrings: string[] | undefined;
-            let newUriStrings: string[] | undefined;
+            const workspaceFiles = await filesInWorkspaceFolders();
 
             for (const { oldUri, newUri } of event.files) {
+                let oldUriStrings: string[];
+                let newUriStrings: string[];
                 const stat = await vscode.workspace.fs.stat(newUri);
                 if (stat.type === vscode.FileType.File) {
                     oldUriStrings = [oldUri.toString()];
-                    if (filesInWorkspaces.has(newUri.toString())) {
-                        newUriStrings = [newUri.toString()];
-                    }
+                    newUriStrings = workspaceFiles.has(newUri.toString()) ? [newUri.toString()] : [];
                 } else if (stat.type === vscode.FileType.Directory) {
-                    const oldDir = oldUri.toString() + '/';
+                    const oldDir = oldUri.toString() + oldUri.toString().endsWith('/') ? '' : '/';
+                    const newDir = newUri.toString() + newUri.toString().endsWith('/') ? '' : '/';
                     oldUriStrings = [...this.parseResults.keys()].filter(uriString => uriString.startsWith(oldDir));
-                    const newDir = newUri.toString() + '/';
-                    newUriStrings = [...filesInWorkspaces].filter(uriString => uriString.startsWith(newDir));
+                    newUriStrings = [...workspaceFiles].filter(uriString => uriString.startsWith(newDir));
+                } else {
+                    continue;
                 }
+                this.reflectFileOperations(oldUriStrings, newUriStrings);
             }
-
-            this.reflectFileOperations(oldUriStrings, newUriStrings);
         };
 
         /** Handle `onWillDeleteFiles` events. */
-        const fileWillDeleteListener = async (event: vscode.FileWillDeleteEvent) => {
-            for (const oldUri of event.files) {
-                const promise = vscode.workspace.fs.stat(oldUri).then(stat => {
-                    let oldUriStrings: string[] | undefined;
+        const fileWillDeleteListener = (event: vscode.FileWillDeleteEvent) => {
+            const promises = event.files.map(oldUri => {
+                return vscode.workspace.fs.stat(oldUri).then(stat => {
+                    let oldUriStrings: string[];
                     if (stat.type === vscode.FileType.File) {
                         oldUriStrings = [oldUri.toString()];
                     } else if (stat.type === vscode.FileType.Directory) {
-                        const oldDir = oldUri.toString() + '/';
+                        const oldDir = oldUri.toString() + oldUri.toString().endsWith('/') ? '' : '/';
                         oldUriStrings = [...this.parseResults.keys()].filter(uriString => uriString.startsWith(oldDir));
+                    } else {
+                        return;
                     }
-                    this.reflectFileOperations(oldUriStrings);
+                    this.reflectFileOperations(oldUriStrings, undefined);
                 });
-                event.waitUntil(promise);
-            }
+            });
+            event.waitUntil(Promise.all(promises));
         };
 
         /** Handle `onDidChangeConfiguration` events. */
@@ -169,7 +170,7 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
      * @param oldUriStrings An iterable collection of file URIs of which metadata will be removed.
      * @param newUriStrings An iterable collection of file URIs of which metadata will be created. The file should be filtered beforehand.
      */
-    private reflectFileOperations(oldUriStrings?: Iterable<string>, newUriStrings?: Iterable<string>) {
+    private reflectFileOperations(oldUriStrings: Iterable<string> | undefined, newUriStrings: Iterable<string> | undefined) {
         // Clear data for old URIs.
         if (oldUriStrings) {
             for (const oldUriString of oldUriStrings) {
@@ -193,13 +194,13 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
             resolveCoreParseReady = resolve;
         });
 
-        const filesInWorkspaces = await findFilesInWorkspaces();
+        const workspaceFiles = await filesInWorkspaceFolders();
 
         // Clear data.
         this.parseResults.clear();
 
         // Parse files in workspace folders.
-        this.parseMultipleFiles(filesInWorkspaces);
+        this.parseMultipleFiles(workspaceFiles);
         resolveCoreParseReady();
     }
 
@@ -212,9 +213,8 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
         // Run workspace-independent analysis (IOW, analysis that does not use symbols defined in other files).
         for (const uriString of uriStrings) {
             const uri = vscode.Uri.parse(uriString);
-            const diagnose = vscode.workspace.getConfiguration('spec-command.workspace', uri).get<boolean>('diagnoseProblems', false);
-            const diagnosticRules = diagnose ? vscode.workspace.getConfiguration('spec-command.problems', uri).get('rules', lang.defaultDiagnosticRules) : undefined;
-
+            // const diagnose = vscode.workspace.getConfiguration('spec-command.workspace', uri).get<boolean>('diagnoseProblems', false);
+            // const diagnosticRules = diagnose ? vscode.workspace.getConfiguration('spec-command.problems', uri).get('rules', lang.defaultDiagnosticRules) : undefined;
             // If the previous session for a file is still runnning, cancel it.
             this.tokenSources.get(uriString)?.cancel();
 
@@ -227,7 +227,7 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
             } else {
                 const tokenSource = new vscode.CancellationTokenSource();
                 this.tokenSources.set(uriString, tokenSource);
-                result = analyzeContentOfUri(uri, diagnosticRules, tokenSource.token).finally(() => {
+                result = analyzeContentOfUri(uri, undefined, tokenSource.token).finally(() => {
                     tokenSource.dispose();
                     this.tokenSources.delete(uriString);
                 });
@@ -242,11 +242,12 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
  * 
  * @returns Thenable that resolves to a set of URI strings.
  */
-export async function findFilesInWorkspaces() {
+async function filesInWorkspaceFolders(): Promise<Set<string>> {
     const workspaceFolders = vscode.workspace.workspaceFolders;
-    const uriStringSet = new Set<string>();
+    const uriStrings = new Set<string>();
 
-    if (workspaceFolders) {
+    if (workspaceFolders === undefined) { return uriStrings; }
+
         for (const workspaceFolder of workspaceFolders) {
             // Refer to `files.associations` configuration property.
             const associations: Record<string, string> = Object.assign(
@@ -254,29 +255,28 @@ export async function findFilesInWorkspaces() {
                 vscode.workspace.getConfiguration('files', workspaceFolder).get<Record<string, string>>('associations')
             );
 
-            for (const [key, value] of Object.entries(associations)) {
-                const inclusivePattern = new vscode.RelativePattern(workspaceFolder, (key.includes('/') ? key : `**/${key}`));
-                if (value === 'spec-command') {
-                    for (const uri of await vscode.workspace.findFiles(inclusivePattern)) {
-                        uriStringSet.add(uri.toString());
+        for (const [pattern, language] of Object.entries(associations)) {
+            const globPattern = new vscode.RelativePattern(workspaceFolder, pattern.includes('/') ? pattern : `**/${pattern}`);
+            if (language === 'spec-command') {
+                for (const uri of await vscode.workspace.findFiles(globPattern)) {
+                    uriStrings.add(uri.toString());
                     }
                 } else {
-                    for (const uri of await vscode.workspace.findFiles(inclusivePattern)) {
-                        uriStringSet.delete(uri.toString());
+                for (const uri of await vscode.workspace.findFiles(globPattern)) {
+                    uriStrings.delete(uri.toString());
                     }
                 }
             }
-            const excludePatterns = vscode.workspace.getConfiguration('spec-command.workspace', workspaceFolder).get<string[]>('exclude', []);
-            for (const excludePattern of excludePatterns) {
-                const excludeUris = await vscode.workspace.findFiles(new vscode.RelativePattern(workspaceFolder, excludePattern));
+        const excludes = vscode.workspace.getConfiguration('spec-command.workspace', workspaceFolder).get<string[]>('exclude', []);
+        for (const pattern of excludes) {
+            const globPattern = new vscode.RelativePattern(workspaceFolder, pattern);
                 // It seems `Set.prototype.difference()` is not available at the moment.
-                for (const excludeUri of excludeUris) {
-                    uriStringSet.delete(excludeUri.toString());
-                }
+            for (const uri of await vscode.workspace.findFiles(globPattern)) {
+                uriStrings.delete(uri.toString());
             }
         }
     }
-    return uriStringSet;
+    return uriStrings;
 }
 
 async function analyzeContentOfUri(uri: vscode.Uri, diagnosticRules: lang.DiagnosticRules | undefined, token: vscode.CancellationToken): Promise<lang.FileParseData | undefined> {
