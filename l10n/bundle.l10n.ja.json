@@ -68,7 +68,8 @@
   "Extension": "拡張機能",
   "Select a dictionary to preview": "プレビューする辞書を選択",
   "new dictionary with empty content": "空の内容の新しい辞書",
-  "new dictionary with current workspace symbols": "現在のワークスペースのシンボルを用いた新しい辞書",
+  "new dictionary with symbols in open documents": "開いているドキュメント内のシンボルを用いた新しい辞書",
+  "new dictionary with symbols in workspace folders": "ワークスペースフォルダ内のシンボルを用いた新しい辞書",
   "Select a dictionary to view or edit": "表示または編集する辞書を選択",
   "Failed to load the dictionary content.": "辞書の内容の読み込みに失敗しました。",
   "{0} Another dictionary for \"{1}\" is open.": "{0} \"{1}\"に対する別の辞書が開いています。",
@@ -91,7 +92,7 @@
   "Select a dictionary to delete": "削除する辞書を選択",
   "{0} No dictionaries to delete.": "{0} 削除する辞書がありません。",
   "Are you sure you want to delete the dictionary \"{0}\"?": "辞書\"{0}\"を削除してもよろしいですか？",
-  "Old format dictionary named \"{0}\" is found in {1} store. Re-register it using the [Register Editor Content as User-Defined Dictionary]({2}) command, if you need it. Are you ready to delete the old dictionary from the store?": "\"{0}\" という名前の古い形式の辞書が {1} ストアに見つかりました。必要であれば [Reエディターの内容をユーザー定義辞書として登録]({2}) コマンドを使用して再登録してください。古い辞書をストアから削除してもよろしいですか？",
+  "Old format dictionary named \"{0}\" is found in {1} store. Re-register it using the [Register Editor Content as User-Defined Dictionary]({2}) command, if you need it. Are you ready to delete the old dictionary from the store?": "\"{0}\" という名前の古い形式の辞書が {1} ストアに見つかりました。必要であれば [エディターの内容をユーザー定義辞書として登録]({2}) コマンドを使用して再登録してください。古い辞書をストアから削除してもよろしいですか？",
   "Delete": "削除",
   "Cancel": "キャンセル",
   "Old format dictionary named \"{0}\" is found in {1} store but cannot be shown because the editor with the same name is already in use. Reactivate the extension after closing the editor.": "\"{0}\" という名前の古い形式の辞書が {1} ストアに見つかりましたが、同じ名前のエディターが既に使用中であるため表示できません。エディターを閉じた後に拡張機能を再有効化してください。"
