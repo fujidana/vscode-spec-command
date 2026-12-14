@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as lang from './language';
 import { Controller } from './controller';
-import { analyzeDocumentContent, analyzeDocumentContent2 } from './document-controller';
+import { analyzeDocumentContent } from './document-controller';
 
 /**
  * A controller subclass that handles files in workspaces.
@@ -9,14 +9,15 @@ import { analyzeDocumentContent, analyzeDocumentContent2 } from './document-cont
 export class WorkspaceController extends Controller<Promise<lang.FileParseData | undefined>> implements
     vscode.WorkspaceSymbolProvider {
 
-    // private readonly diagnosticCollection = vscode.languages.createDiagnosticCollection('spec-command.workspace');
     private readonly tokenSources = new Map<string, vscode.CancellationTokenSource>();
 
     public dictionaryController: Controller<lang.ParseResult> | undefined;
     public documentController: Controller<lang.ParseResult> | undefined;
 
-    public readonly coreParseReady: Promise<void>;
-
+    private _coreParseReady: Promise<void> | undefined;
+    public get coreParseReady(): Promise<void> | undefined {
+        return this._coreParseReady;
+    }
 
     /** Returns the parse results for files in the workspace foleers but not open.  */
     public get filteredParseResults(): ReadonlyMap<string, Promise<lang.FileParseData | undefined>> {
@@ -105,13 +106,10 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
 
             // Register providers.
             vscode.languages.registerWorkspaceSymbolProvider(this),
-
-            // // Register diagnostic collection.
-            // this.diagnosticCollection,
         );
 
         // Asynchronously parse all files in the workspace folders.
-        this.coreParseReady = this.parseAllFiles();
+        this.parseAllFiles();
     }
 
     // Override the method in the base class to provide custom descriptions for completion items.
@@ -184,35 +182,32 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
         // Do nothing for opened document files because they are handled by
         // `onDidOpenTextDocument` and `onDidCloseTextDocument` events.
         if (newUriStrings) {
-            this.parseMultipleFiles(newUriStrings, false);
+            this.parseMultipleFiles(newUriStrings);
         }
     }
 
     /** Reparse all files in the workspace folders. */
-    public async parseAllFiles(): Promise<void> {
+    public async parseAllFiles() {
+        let resolveCoreParseReady!: () => void;
+        this._coreParseReady = new Promise<void>(resolve => {
+            resolveCoreParseReady = resolve;
+        });
+
         const filesInWorkspaces = await findFilesInWorkspaces();
 
         // Clear data.
         this.parseResults.clear();
-        // this.diagnosticCollection.clear();
 
         // Parse files in workspace folders.
-        return this.parseMultipleFiles(filesInWorkspaces, true);
+        this.parseMultipleFiles(filesInWorkspaces);
+        resolveCoreParseReady();
     }
 
     /**
      * Subroutine to parse the contents of multiple files specified by URIs.
      */
-    private parseMultipleFiles(uriStrings: Iterable<string>, includeFilesInEditor: boolean) {
-
-        // type SessionContainer = {
-        //     result: Promise<lang.FileParseData | undefined>,
-        //     diagnosticRules: lang.DiagnosticRules | undefined,
-        //     tokenSource?: vscode.CancellationTokenSource | undefined
-        // };
-        // const updatedSessionMap: Map<string, SessionContainer> = new Map();
-
-        const documentResults = this.documentController?.parseResults ?? new Map<string, lang.ParseResult>();
+    private parseMultipleFiles(uriStrings: Iterable<string>) {
+        const documentResults = this.documentController?.parseResults;
 
         // Run workspace-independent analysis (IOW, analysis that does not use symbols defined in other files).
         for (const uriString of uriStrings) {
@@ -223,61 +218,22 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
             // If the previous session for a file is still runnning, cancel it.
             this.tokenSources.get(uriString)?.cancel();
 
-            // Create a new update session and start to analyze.
+            // Parse the file content and store the result in the database.
+            // If the file is already opened in the editor, use the parse 
+            // result from the document controller.
             let result: Promise<lang.FileParseData | undefined>;
-            if (documentResults.has(uriString)) {
+            if (documentResults !== undefined && documentResults.has(uriString)) {
                 result = Promise.resolve(documentResults.get(uriString));
             } else {
                 const tokenSource = new vscode.CancellationTokenSource();
                 this.tokenSources.set(uriString, tokenSource);
-                result = analyzeContentOfUri(uri, diagnosticRules, false, tokenSource.token).finally(() => {
+                result = analyzeContentOfUri(uri, diagnosticRules, tokenSource.token).finally(() => {
                     tokenSource.dispose();
                     this.tokenSources.delete(uriString);
                 });
             }
             this.parseResults.set(uriString, result);
-            // updatedSessionMap.set(uriString, { result, diagnosticRules, tokenSource });
         }
-
-        // // Run analysis that uses symbols in other files.
-        // // First, wait for completion of workspace-independent analysis.
-        // // let settledResults = await Prom ise.allSettled([...updatedSessionMap.values()].map(session => session.result));
-        // // settledResults = settledResults.filter(settledResult => settledResult.status === 'fulfilled');
-        // const referenceBooks = await this.mergedReferenceBooks();
-
-        // for (const [uriString, container] of updatedSessionMap) {
-        //     const uri = vscode.Uri.parse(uriString);
-        //     const result = await container.result;
-        //     if (result) {
-        //         const diagnostics = analyzeDocumentContent2(result, container.diagnosticRules, referenceBooks, container.tokenSource?.token);
-        //         this.diagnosticCollection.set(uri, diagnostics);
-        //     } else {
-        //         this.diagnosticCollection.set(uri, []);
-        //     }
-        // }
-    }
-
-    /**
-     * Asynchronously obtain an array of reference books of both built-in
-     * symbols and those defined in files.     
-     * @returns Thenable that resolves to an array of reference books.
-     */
-    private async mergedReferenceBooks() {
-        const refBooks: lang.ReferenceBook[] = [];
-        // dictionaryParseSessionMap is set after the constructor is called, so it is safe to use the non-null assertion operator.
-        const promises = [
-            ...this.filteredParseResults.values(),
-            ...(this.dictionaryController?.filteredParseResults.values() ?? []),
-            ...(this.documentController?.filteredParseResults.values() ?? []),
-        ];
-
-        const settledResults = await Promise.allSettled(promises);
-        for (const settledResult of settledResults) {
-            if (settledResult.status === 'fulfilled' && settledResult.value) {
-                refBooks.push(settledResult.value.refBook);
-            }
-        }
-        return refBooks;
     }
 }
 
@@ -323,12 +279,12 @@ export async function findFilesInWorkspaces() {
     return uriStringSet;
 }
 
-async function analyzeContentOfUri(uri: vscode.Uri, diagnosticRules: lang.DiagnosticRules | undefined, isInEditor: boolean, token: vscode.CancellationToken): Promise<lang.FileParseData | undefined> {
+async function analyzeContentOfUri(uri: vscode.Uri, diagnosticRules: lang.DiagnosticRules | undefined, token: vscode.CancellationToken): Promise<lang.FileParseData | undefined> {
     const uint8Array = await vscode.workspace.fs.readFile(uri);
     if (token.isCancellationRequested) { return undefined; }
     const content = await vscode.workspace.decode(uint8Array, { uri });
     if (token.isCancellationRequested) { return undefined; }
 
-    return analyzeDocumentContent(content, diagnosticRules, isInEditor);
+    return analyzeDocumentContent(content, diagnosticRules, false);
 }
 

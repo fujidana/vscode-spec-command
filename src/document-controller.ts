@@ -17,7 +17,8 @@ export class DocumentController extends Controller<lang.FileParseData> implement
     vscode.DocumentDropEditProvider,
     vscode.TextDocumentContentProvider {
 
-    private readonly diagnosticCollection = vscode.languages.createDiagnosticCollection('spec-command.document');
+    private readonly diagnosticCollection = vscode.languages.createDiagnosticCollection('spec-commands');
+    private parseSession: { tokenSource: vscode.CancellationTokenSource, documents: vscode.TextDocument[] } | undefined;
 
     public dictionaryController: Controller<lang.ParseResult> | undefined;
     public workspaceController: WorkspaceController | undefined;
@@ -140,8 +141,26 @@ export class DocumentController extends Controller<lang.FileParseData> implement
 
         if (this.workspaceController === undefined) { return; }
 
+        // If the previous parsing session is still runnning and the target
+        // documents are the same as the current ones, cancel it.
+        if (
+            this.parseSession !== undefined &&
+            this.parseSession.documents.length === parseDataSet.length &&
+            this.parseSession.documents.every((doc, index) => doc === parseDataSet[index].document)
+        ) {
+            this.parseSession.tokenSource.cancel();
+        }
+        const tokenSource = new vscode.CancellationTokenSource();
+        this.parseSession = { tokenSource, documents };
+
         // Wait for the workspaceController to finish parsing all files in the workspace.
-        const referenceBooks = await this.mergedReferenceBooks();
+        const referenceBooks = await this.mergedReferenceBooks(tokenSource.token).finally(() => {
+            tokenSource.dispose();
+            if (this.parseSession?.tokenSource === tokenSource) {
+                this.parseSession = undefined;
+            }
+        });
+        if (referenceBooks === undefined || tokenSource.token.isCancellationRequested) { return; }
 
         // Then run analysis that uses symbols in other files, and update the diagnostics.
         for (const { document, parseData, diagnosticRules } of parseDataSet) {
@@ -175,8 +194,9 @@ export class DocumentController extends Controller<lang.FileParseData> implement
      * symbols and those defined in files.     
      * @returns Thenable that resolves to an array of reference books.
      */
-    private async mergedReferenceBooks() {
+    private async mergedReferenceBooks(token: vscode.CancellationToken) {
         await this.workspaceController?.coreParseReady;
+        if (token.isCancellationRequested) { return undefined; }
 
         const refBooks: lang.ReferenceBook[] = [];
         // dictionaryParseSessionMap is set after the constructor is called, so it is safe to use the non-null assertion operator.
@@ -187,6 +207,8 @@ export class DocumentController extends Controller<lang.FileParseData> implement
         ];
 
         const settledResults = await Promise.allSettled(promises);
+        if (token.isCancellationRequested) { return undefined; }
+
         for (const settledResult of settledResults) {
             if (settledResult.status === 'fulfilled' && settledResult.value) {
                 refBooks.push(settledResult.value.refBook);
