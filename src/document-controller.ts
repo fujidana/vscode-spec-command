@@ -11,14 +11,13 @@ const AST_URI = 'spec-command://file/ast.json';
 /**
  * A controller subclass that handles open documents.
  */
-export class DocumentController extends Controller<Promise<lang.FileParseData | undefined>> implements
+export class DocumentController extends Controller<lang.FileParseData> implements
     vscode.DefinitionProvider,
     vscode.DocumentSymbolProvider,
     vscode.DocumentDropEditProvider,
     vscode.TextDocumentContentProvider {
 
     private readonly diagnosticCollection = vscode.languages.createDiagnosticCollection('spec-command.document');
-    private readonly tokenSources = new Map<string, vscode.CancellationTokenSource>();
 
     public dictionaryController: Controller<lang.ParseResult> | undefined;
     public workspaceController: WorkspaceController | undefined;
@@ -42,21 +41,21 @@ export class DocumentController extends Controller<Promise<lang.FileParseData | 
         const textDocumentDidChangeListener = (event: vscode.TextDocumentChangeEvent) => {
             const document = event.document;
             if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                this.parseDocument(document);
+                this.parseDocuments([document]);
             }
         };
 
         /** Handle `onDidOpenTextDocument` events. Language changes also trigger this event. */
         const textDocumentDidOpenListener = (document: vscode.TextDocument) => {
             if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                this.parseDocument(document);
+                this.parseDocuments([document]);
             }
         };
 
         /** Handle `onDidSaveTextDocument` events. */
         const textDocumentDidSaveListener = (document: vscode.TextDocument) => {
             if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                this.parseDocument(document);
+                this.parseDocuments([document]);
             }
         };
 
@@ -106,52 +105,39 @@ export class DocumentController extends Controller<Promise<lang.FileParseData | 
         // set after the constructor is called, we need to wait for the next
         // tick of the event loop.
         Promise.resolve().then(() => {
-            for (const document of vscode.workspace.textDocuments) {
-                if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                    this.parseDocument(document);
-                }
-            }
+            const documents = vscode.workspace.textDocuments.filter(
+                document => vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git'
+            );
+            this.parseDocuments(documents);
         });
     }
 
     /**
      * Subroutine that collects information for code navigation/editing.
      */
-    private async parseDocument(document: vscode.TextDocument) {
-        const uriString = document.uri.toString();
-        const config = vscode.workspace.getConfiguration('spec-command.problems', document);
-        const diagnosticRules = config.get('rules', lang.defaultDiagnosticRules);
+    private async parseDocuments(documents: vscode.TextDocument[]) {
+        // First run a simple parse of the documents to collect symbols and 
+        // diagnostics that do not depend on other files.
+        const parseDataSet = documents.map(document => {
+            const uriString = document.uri.toString();
+            const config = vscode.workspace.getConfiguration('spec-command.problems', document);
+            const diagnosticRules = config.get('rules', lang.defaultDiagnosticRules);
 
-        // If the previous session for a file is still runnning, cancel it.
-        this.tokenSources.get(uriString)?.cancel();
-
-        // Create a new update session and start to analyze.
-        const tokenSource = new vscode.CancellationTokenSource();
-        const session = Promise.resolve(
-            analyzeDocumentContent(document.getText(), diagnosticRules, true, tokenSource.token)
-        ).finally(() => {
-            // Attach a callback that will clean the cancellation token when update is finished.
-            tokenSource.dispose();
-            this.tokenSources.delete(uriString);
+            const parseData = analyzeDocumentContent(document.getText(), diagnosticRules, true);
+            this._parseResults.set(uriString, parseData);
+            return { document, parseData, diagnosticRules };
         });
 
-        this._parseResults.set(uriString, session);
-        this.tokenSources.set(uriString, tokenSource);
+        if (this.workspaceController === undefined) { return; }
 
-        // Run analysis that uses symbols in other files.
-        // First, wait for completion of workspace-independent analysis.
-        // let settledResults = await Promise.allSettled([...updatedSessionMap.values()].map(session => session.result));
-        // settledResults = settledResults.filter(settledResult => settledResult.status === 'fulfilled');
-        await this.workspaceController?.coreParseReady;
+        // Wait for the workspaceController to finish parsing all files in the workspace.
         const referenceBooks = await this.mergedReferenceBooks();
 
-        const uri = vscode.Uri.parse(uriString);
-        const result = await session;
-        if (result) {
-            const diagnostics = analyzeDocumentContent2(result, diagnosticRules, referenceBooks, tokenSource?.token);
-            this.diagnosticCollection.set(uri, diagnostics);
-        } else {
-            this.diagnosticCollection.set(uri, []);
+        // Then run analysis that uses symbols in other files, and update the diagnostics.
+        for (const { document, parseData, diagnosticRules } of parseDataSet) {
+            // Run analysis that uses symbols in other files.
+            const diagnostics = analyzeDocumentContent2(parseData, diagnosticRules, referenceBooks);
+            this.diagnosticCollection.set(document.uri, diagnostics);
         }
     }
 
@@ -163,17 +149,11 @@ export class DocumentController extends Controller<Promise<lang.FileParseData | 
      */
     private runLocalParseSession(document: vscode.TextDocument, position: vscode.Position) {
         // Update the database for local variables for the current cursor position.
-        const session = Promise.resolve(this.filteredParseResults.get(document.uri.toString()));
-        if (session) {
-            const promise = session.then(
-                parseResult => {
-                    if (parseResult?.tree) {
-                        return { refBook: traversePartially(parseResult.tree, position) };
-                    };
-                }
-            );
-            this._parseResults.set(lang.ACTIVE_FILE_URI, promise);
-            return promise;
+        const parseResult = this.filteredParseResults.get(document.uri.toString());
+        if (parseResult?.tree !== undefined) {
+            const localParseData = { refBook: traversePartially(parseResult.tree, position) };
+            this._parseResults.set(lang.ACTIVE_FILE_URI, localParseData);
+            return localParseData;
         } else {
             this._parseResults.delete(lang.ACTIVE_FILE_URI);
             return undefined;
@@ -186,6 +166,8 @@ export class DocumentController extends Controller<Promise<lang.FileParseData | 
      * @returns Thenable that resolves to an array of reference books.
      */
     private async mergedReferenceBooks() {
+        await this.workspaceController?.coreParseReady;
+
         const refBooks: lang.ReferenceBook[] = [];
         // dictionaryParseSessionMap is set after the constructor is called, so it is safe to use the non-null assertion operator.
         const promises = [
@@ -325,9 +307,7 @@ export class DocumentController extends Controller<Promise<lang.FileParseData | 
     }
 }
 
-export function analyzeDocumentContent(content: string, diagnosticRules: lang.DiagnosticRules | undefined, isInEditor: boolean, token: vscode.CancellationToken): lang.FileParseData | undefined {
-    if (token.isCancellationRequested) { return undefined; }
-
+export function analyzeDocumentContent(content: string, diagnosticRules: lang.DiagnosticRules | undefined, isInEditor: boolean): lang.FileParseData {
     let tree: tree.Program;
     let diagnostics: vscode.Diagnostic[] | undefined;
     try {
@@ -346,8 +326,6 @@ export function analyzeDocumentContent(content: string, diagnosticRules: lang.Di
         return { refBook: new Map(), diagnostics };
     }
 
-    if (token.isCancellationRequested) { return undefined; }
-
     const [refBook, symbols, traverserDiagnostics] = traverseWholly(tree, diagnosticRules);
 
     if (diagnosticRules) {
@@ -362,9 +340,7 @@ export function analyzeDocumentContent(content: string, diagnosticRules: lang.Di
     }
 }
 
-export function analyzeDocumentContent2(parseResult: lang.FileParseData, diagnosticRules: lang.DiagnosticRules | undefined, referenceBooks: readonly lang.ReferenceBook[], token: vscode.CancellationToken | undefined) {
-    if (token && token.isCancellationRequested) { return undefined; }
-
+export function analyzeDocumentContent2(parseResult: lang.FileParseData, diagnosticRules: lang.DiagnosticRules | undefined, referenceBooks: readonly lang.ReferenceBook[]) {
     if (parseResult.tree && diagnosticRules) {
         const diagnostics = traverseForFurtherDiagnostics(parseResult.tree, referenceBooks).filter(diagnostic => {
             return diagnostic.code && typeof diagnostic.code === 'string' && diagnostic.code in diagnosticRules && diagnosticRules[diagnostic.code as keyof typeof diagnosticRules] === true;

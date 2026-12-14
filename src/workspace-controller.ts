@@ -325,7 +325,10 @@ export async function findFilesInWorkspaces() {
 
 async function analyzeContentOfUri(uri: vscode.Uri, diagnosticRules: lang.DiagnosticRules | undefined, isInEditor: boolean, token: vscode.CancellationToken): Promise<lang.FileParseData | undefined> {
     const uint8Array = await vscode.workspace.fs.readFile(uri);
+    if (token.isCancellationRequested) { return undefined; }
     const content = await vscode.workspace.decode(uint8Array, { uri });
-    return analyzeDocumentContent(content, diagnosticRules, isInEditor, token);
+    if (token.isCancellationRequested) { return undefined; }
+
+    return analyzeDocumentContent(content, diagnosticRules, isInEditor);
 }
 
