@@ -37,6 +37,24 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
 
         // const fileDidCreateListener = async (event: vscode.FileCreateEvent) => { };
 
+        /** Handle `onDidCreateFiles` events. */
+        const fileDidCreateListener = async (event: vscode.FileCreateEvent) => {
+            const workspaceFiles = await filesInWorkspaceFolders();
+            for (const newUri of event.files) {
+                let newUriStrings: string[];
+                const stat = await vscode.workspace.fs.stat(newUri);
+                if (stat.type === vscode.FileType.File) {
+                    newUriStrings = workspaceFiles.has(newUri.toString()) ? [newUri.toString()] : [];
+                } else if (stat.type === vscode.FileType.Directory) {
+                    const newDir = newUri.toString() + newUri.toString().endsWith('/') ? '' : '/';
+                    newUriStrings = [...workspaceFiles].filter(uriString => uriString.startsWith(newDir));
+                } else {
+                    continue;
+                }
+                this.reflectFileOperations(undefined, newUriStrings);
+            }
+        };
+
         /** Handle `onDidRenameFiles` events. */
         const fileDidRenameListener = async (event: vscode.FileRenameEvent) => {
             const workspaceFiles = await filesInWorkspaceFolders();
@@ -99,7 +117,8 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
         // Register providers and event handlers.
         context.subscriptions.push(
             // Register event listeners.
-            // vscode.workspace.onDidCreateFiles(fileDidCreateListener),
+            vscode.workspace.onDidCreateFiles(fileDidCreateListener),
+            vscode.workspace.onDidCreateFiles(fileDidCreateListener),
             vscode.workspace.onDidRenameFiles(fileDidRenameListener),
             vscode.workspace.onWillDeleteFiles(fileWillDeleteListener),
             vscode.workspace.onDidChangeConfiguration(configurationDidChangeListener),
@@ -248,29 +267,29 @@ async function filesInWorkspaceFolders(): Promise<Set<string>> {
 
     if (workspaceFolders === undefined) { return uriStrings; }
 
-        for (const workspaceFolder of workspaceFolders) {
-            // Refer to `files.associations` configuration property.
-            const associations: Record<string, string> = Object.assign(
-                { '*.mac': 'spec-command' },
-                vscode.workspace.getConfiguration('files', workspaceFolder).get<Record<string, string>>('associations')
-            );
+    for (const workspaceFolder of workspaceFolders) {
+        // Refer to `files.associations` configuration property.
+        const associations: Record<string, string> = Object.assign(
+            { '*.mac': 'spec-command' },
+            vscode.workspace.getConfiguration('files', workspaceFolder).get<Record<string, string>>('associations')
+        );
 
         for (const [pattern, language] of Object.entries(associations)) {
             const globPattern = new vscode.RelativePattern(workspaceFolder, pattern.includes('/') ? pattern : `**/${pattern}`);
             if (language === 'spec-command') {
                 for (const uri of await vscode.workspace.findFiles(globPattern)) {
                     uriStrings.add(uri.toString());
-                    }
-                } else {
+                }
+            } else {
                 for (const uri of await vscode.workspace.findFiles(globPattern)) {
                     uriStrings.delete(uri.toString());
-                    }
                 }
             }
+        }
         const excludes = vscode.workspace.getConfiguration('spec-command.workspace', workspaceFolder).get<string[]>('exclude', []);
         for (const pattern of excludes) {
             const globPattern = new vscode.RelativePattern(workspaceFolder, pattern);
-                // It seems `Set.prototype.difference()` is not available at the moment.
+            // It seems `Set.prototype.difference()` is not available at the moment.
             for (const uri of await vscode.workspace.findFiles(globPattern)) {
                 uriStrings.delete(uri.toString());
             }
