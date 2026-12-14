@@ -9,6 +9,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const documentController = new DocumentController(context);
     const workspaceController = new WorkspaceController(context);
 
+    dictionaryController.documentController = documentController;
     dictionaryController.workspaceController = workspaceController;
 
     documentController.dictionaryController = dictionaryController;

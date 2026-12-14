@@ -34,6 +34,7 @@ const SNIPPET_TEMPLATES: Record<string, string> = {
 export class DictionaryController extends Controller<lang.DictionaryParseData> implements vscode.TextDocumentContentProvider {
     private readonly dataStorageParams: { memento: vscode.Memento; scope: 'global' | 'workspace'; label: string }[];
 
+    public documentController: Controller<lang.ParseResult> | undefined;
     public workspaceController: Controller<lang.ParseResult> | undefined;
 
     constructor(context: vscode.ExtensionContext) {
@@ -80,7 +81,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
         /** Custom QuickPickItem interface for dictionaries. */
         interface QuickPickItemForDict extends vscode.QuickPickItem {
             scope: lang.DictionaryParseData['scope'];
-            template?: 'empty' | 'workspaceSymbols' | undefined;
+            template?: 'empty' | 'documents' | 'workspaceFiles' | undefined;
         }
 
         /**
@@ -160,8 +161,11 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
                     quickPickItems.push({ label: dict.identifier, description: dict.name, scope });
                 }
                 quickPickItems.push({ label: `[${scope}-empty]`, description: vscode.l10n.t('new dictionary with empty content'), scope, template: 'empty' });
-                if (vscode.workspace.workspaceFolders) {
-                    quickPickItems.push({ label: `[${scope}-template]`, description: vscode.l10n.t('new dictionary with current workspace symbols'), scope, template: 'workspaceSymbols' });
+                if (this.documentController && this.documentController.parseResults.size > 0) {
+                    quickPickItems.push({ label: `[${scope}-document]`, description: vscode.l10n.t('new dictionary with symbols in open documents'), scope, template: 'documents' });
+                }
+                if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
+                    quickPickItems.push({ label: `[${scope}-workspace]`, description: vscode.l10n.t('new dictionary with symbols in workspace folders'), scope, template: 'workspaceFiles' });
                 }
             }
 
@@ -182,23 +186,30 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
                     return;
                 }
             } else {
-                // If the user selects a template with current workspace symbols,
-                // gather symbols from all files in the workspace and put them in a dictionary.
-                // Else, create an empty dictionary.
                 const refBookEntries: [string, lang.ReferenceItem][] = [];
 
-                if (selectedItem.template === 'workspaceSymbols' && this.workspaceController) {
-                    for (const [uriString, result] of this.workspaceController.parseResults.entries()) {
-                        // Local variables are not exported.
-                        if (uriString === lang.ACTIVE_FILE_URI) { continue; }
-
-                        // Skip files that are not parsed successfully.
-                        const refBook = (await result)?.refBook;
-                        if (refBook === undefined) { continue; }
-
-                        refBookEntries.push(...refBook.entries());
-                    }
+                // If the user selects a template for a new dictionary,collect
+                // symbols from the appropriate source.
+                let parseResults: Map<string, lang.ParseResult>;
+                if (selectedItem.template === 'documents' && this.documentController) {
+                    parseResults = this.documentController.parseResults;
+                } else if (selectedItem.template === 'workspaceFiles' && this.workspaceController) {
+                    parseResults = this.workspaceController.parseResults;
+                } else {
+                    parseResults = new Map();
                 }
+
+                for (const [uriString, result] of parseResults.entries()) {
+                    // Local variables are not exported.
+                    if (uriString === lang.ACTIVE_FILE_URI) { continue; }
+
+                    // Skip files that are not parsed successfully.
+                    const refBook = (await result)?.refBook;
+                    if (refBook === undefined) { continue; }
+
+                    refBookEntries.push(...refBook.entries());
+                }
+
                 const categoryFilters = ['constant', 'variable', 'array', 'macro', 'function'] as const;
                 dict = lang.convertToCategorizedDictionary({
                     identifier: selectedItem.scope === 'global' ? 'globalDict' : 'workspaceDict',
