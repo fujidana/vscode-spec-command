@@ -39,7 +39,7 @@ export abstract class Controller<T extends lang.ParseResult> implements
     }
 
     /** Return all parse results. Subclasses should not override this method. */
-    public get parseResults(): ReadonlyMap<string, T> {
+    public get parseResults(): Map<string, T> {
         return this._parseResults;
     }
 

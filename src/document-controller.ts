@@ -41,21 +41,21 @@ export class DocumentController extends Controller<lang.FileParseData> implement
         const textDocumentDidChangeListener = (event: vscode.TextDocumentChangeEvent) => {
             const document = event.document;
             if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                this.parseDocuments([document]);
+                this.parseDocuments([document], true);
             }
         };
 
         /** Handle `onDidOpenTextDocument` events. Language changes also trigger this event. */
         const textDocumentDidOpenListener = (document: vscode.TextDocument) => {
             if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                this.parseDocuments([document]);
+                this.parseDocuments([document], true);
             }
         };
 
         /** Handle `onDidSaveTextDocument` events. */
         const textDocumentDidSaveListener = (document: vscode.TextDocument) => {
             if (vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git') {
-                this.parseDocuments([document]);
+                this.parseDocuments([document], true);
             }
         };
 
@@ -63,7 +63,7 @@ export class DocumentController extends Controller<lang.FileParseData> implement
         const textDocumentDidCloseListener = (document: vscode.TextDocument) => {
             if (vscode.languages.match(lang.SELECTOR, document)) {
                 const uriString = document.uri.toString();
-                this._parseResults.delete(uriString);
+                this.parseResults.delete(uriString);
                 this.diagnosticCollection.delete(document.uri);
 
                 // const config = vscode.workspace.getConfiguration('spec-command.workspace', document);
@@ -108,14 +108,14 @@ export class DocumentController extends Controller<lang.FileParseData> implement
             const documents = vscode.workspace.textDocuments.filter(
                 document => vscode.languages.match(lang.SELECTOR, document) && document.uri.scheme !== 'git'
             );
-            this.parseDocuments(documents);
+            this.parseDocuments(documents, false);
         });
     }
 
     /**
      * Subroutine that collects information for code navigation/editing.
      */
-    private async parseDocuments(documents: vscode.TextDocument[]) {
+    private async parseDocuments(documents: vscode.TextDocument[], updateWorkspaceParseResults: boolean) {
         // First run a simple parse of the documents to collect symbols and 
         // diagnostics that do not depend on other files.
         const parseDataSet = documents.map(document => {
@@ -124,7 +124,17 @@ export class DocumentController extends Controller<lang.FileParseData> implement
             const diagnosticRules = config.get('rules', lang.defaultDiagnosticRules);
 
             const parseData = analyzeDocumentContent(document.getText(), diagnosticRules, true);
-            this._parseResults.set(uriString, parseData);
+            this.parseResults.set(uriString, parseData);
+
+            // Update the workspaceController's parse results if it exists and
+            // the document is included in the workspace.
+            if (
+                updateWorkspaceParseResults &&
+                this.workspaceController?.parseResults.has(uriString)
+            ) {
+                this.workspaceController.parseResults.set(uriString, Promise.resolve(parseData));
+            }
+
             return { document, parseData, diagnosticRules };
         });
 
@@ -152,10 +162,10 @@ export class DocumentController extends Controller<lang.FileParseData> implement
         const parseResult = this.filteredParseResults.get(document.uri.toString());
         if (parseResult?.tree !== undefined) {
             const localParseData = { refBook: traversePartially(parseResult.tree, position) };
-            this._parseResults.set(lang.ACTIVE_FILE_URI, localParseData);
+            this.parseResults.set(lang.ACTIVE_FILE_URI, localParseData);
             return localParseData;
         } else {
-            this._parseResults.delete(lang.ACTIVE_FILE_URI);
+            this.parseResults.delete(lang.ACTIVE_FILE_URI);
             return undefined;
         }
     }

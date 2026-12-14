@@ -46,7 +46,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
 
         // Load built-in symbol database bundled with the extension.
         const dictParseData = lang.convertFromCategorizedDictionary(builtInDictionary);
-        this._parseResults.set(BUILTIN_DICT_URI, dictParseData);
+        this.parseResults.set(BUILTIN_DICT_URI, dictParseData);
 
         // Load user-defined symbol database from the global (user) and workspace state.
         this.loadUserDefinedDictionaries(false);
@@ -288,7 +288,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
             if (flag === vscode.l10n.t('OK')) {
                 try {
                     const dictParseData = lang.convertFromCategorizedDictionary(obj);
-                    this._parseResults.set(uriString, dictParseData);
+                    this.parseResults.set(uriString, dictParseData);
                 } catch (error) {
                     const errorMessage = error instanceof Error ? error.message : String(error);
                     vscode.window.showErrorMessage(vscode.l10n.t('Failed to convert dictionary. {0}', errorMessage));
@@ -352,7 +352,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
                     dict => dict.identifier !== selectedItem.label
                 );
                 memento.update('dictionaries', dictionaries);
-                this._parseResults.delete(uriString);
+                this.parseResults.delete(uriString);
 
                 // [spec-command specific code]
                 this.updateSnippetRefBook();
@@ -477,7 +477,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
             }
         }
 
-        this._parseResults.set(SETTING_DICT_URI, { identifier: 'setting', scope: 'extension', refBook });
+        this.parseResults.set(SETTING_DICT_URI, { identifier: 'setting', scope: 'extension', refBook });
     }
 
     /**
@@ -488,7 +488,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
         // Collect motor and counter mnemonics from setting and user-defined dictionaries.
         const counterMnemonics: string[] = [];
         const motorMnemonics: string[] = [];
-        for (const [uriString, result] of this._parseResults.entries()) {
+        for (const [uriString, result] of this.parseResults.entries()) {
             // Skip dictionaries that are not relevant to motor/counter mnemonics.
             if (
                 uriString !== SETTING_DICT_URI &&
@@ -533,7 +533,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
                 refBook.set(key, { signature, description, snippet, category: 'snippet' });
             }
         }
-        this._parseResults.set(SNIPPET_DICT_URI, { identifier: 'snippets', scope: 'extension', refBook });
+        this.parseResults.set(SNIPPET_DICT_URI, { identifier: 'snippets', scope: 'extension', refBook });
     }
 
     /**
@@ -550,9 +550,9 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
         for (const { scope, memento } of dataStorageParams) {
             const baseUriString = scope === 'global' ? GLOBAL_DICT_BASEURI : WORKSPACE_DICT_BASEURI;
             if (clearExisting) {
-                for (const uriString of this._parseResults.keys()) {
+                for (const uriString of this.parseResults.keys()) {
                     if (uriString.startsWith(baseUriString + '/')) {
-                        this._parseResults.delete(uriString);
+                        this.parseResults.delete(uriString);
                     }
                 }
             }
@@ -576,7 +576,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
                     if (dictionariesInclude.length === 0 || dictionariesInclude.includes(dict.identifier)) {
                         const uriString = baseUriString + '/' + dict.identifier;
                         const dictParseData = lang.convertFromCategorizedDictionary(dict as lang.CategorizedDictionary);
-                        this._parseResults.set(uriString, dictParseData);
+                        this.parseResults.set(uriString, dictParseData);
                     }
                 }
             }
@@ -652,7 +652,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
         if (uriString !== BUILTIN_DICT_URI && !uriString.startsWith(GLOBAL_DICT_BASEURI) && !uriString.startsWith(WORKSPACE_DICT_BASEURI)) {
             return undefined;
         }
-        const result = this._parseResults.get(uriString);
+        const result = this.parseResults.get(uriString);
         if (token.isCancellationRequested) { return undefined; }
 
         // Skip if parsing failed.

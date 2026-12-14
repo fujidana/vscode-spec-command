@@ -175,7 +175,7 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
         // Clear data for old URIs.
         if (oldUriStrings) {
             for (const oldUriString of oldUriStrings) {
-                this._parseResults.delete(oldUriString);
+                this.parseResults.delete(oldUriString);
                 // this.diagnosticCollection.delete(vscode.Uri.parse(oldUriString));
             }
         }
@@ -193,7 +193,7 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
         const filesInWorkspaces = await findFilesInWorkspaces();
 
         // Clear data.
-        this._parseResults.clear();
+        this.parseResults.clear();
         // this.diagnosticCollection.clear();
 
         // Parse files in workspace folders.
@@ -235,7 +235,7 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
                     this.tokenSources.delete(uriString);
                 });
             }
-            this._parseResults.set(uriString, result);
+            this.parseResults.set(uriString, result);
             // updatedSessionMap.set(uriString, { result, diagnosticRules, tokenSource });
         }
 
