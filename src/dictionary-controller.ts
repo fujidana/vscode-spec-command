@@ -1,12 +1,13 @@
 import * as vscode from 'vscode';
-import * as lang from "./language";
-import { Controller } from "./controller";
+import * as lang from './language';
+import { Controller } from './controller';
+import builtInDictionary from './built-in.scdict.json';
 
-const BUILTIN_DICT_URI = 'spec-command://extension/builtins';
-const GLOBAL_DICT_BASEURI = 'spec-command://global/global';
-const WORKSPACE_DICT_BASEURI = 'spec-command://workspace/workspace';
+const BUILTIN_DICT_URI = 'spec-command://extension/built-in';
 const SETTING_DICT_URI = 'spec-command://extension/setting';
 const SNIPPET_DICT_URI = 'spec-command://extension/code-snippet';
+const GLOBAL_DICT_BASEURI = 'spec-command://global';
+const WORKSPACE_DICT_BASEURI = 'spec-command://workspace';
 
 const SNIPPET_TEMPLATES: Record<string, string> = {
     mv: 'mv ${1%MOT} ${2:pos} # absolute-position motor move',
@@ -28,12 +29,12 @@ const SNIPPET_TEMPLATES: Record<string, string> = {
 };
 
 /**
- * A controller subclass that manages built-in symbols and motor mnemonics.
+ * A controller subclass that manages built-in and user-defined dictionaries.
  */
-export class DictionaryController extends Controller<lang.UpdateSession<lang.DictParserResult>> implements vscode.TextDocumentContentProvider {
+export class DictionaryController extends Controller<lang.DictionaryParseData> implements vscode.TextDocumentContentProvider {
     private readonly dataStorageParams: { memento: vscode.Memento; scope: 'global' | 'workspace'; label: string }[];
 
-    public fileUpdateSessionMap: Map<string, lang.UpdateSession> | undefined;
+    public workspaceController: Controller<lang.ParseResult> | undefined;
 
     constructor(context: vscode.ExtensionContext) {
         super(context);
@@ -43,10 +44,9 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
             { memento: context.workspaceState, scope: 'workspace', label: vscode.l10n.t('Workspace') },
         ];
 
-        // Load built-in symbol database from a JSON file bundled in the extension.
-        this.updateSessionMap.set(BUILTIN_DICT_URI, {
-            promise: loadDictionary(vscode.Uri.joinPath(context.extensionUri, 'syntaxes', 'spec-command.scdict.json'))
-        });
+        // Load built-in symbol database bundled with the extension.
+        const dictParseData = lang.convertFromCategorizedDictionary(builtInDictionary);
+        this.parseResults.set(BUILTIN_DICT_URI, dictParseData);
 
         // Load user-defined symbol database from the global (user) and workspace state.
         this.loadUserDefinedDictionaries(false);
@@ -56,7 +56,7 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
         this.updateMnemonicRefBook();
         this.updateSnippetRefBook();
 
-        /** Event listener for configuration changes. */
+        /** Handle `onDidChangeConfiguration` events. */
         const configurationDidChangeListener = (event: vscode.ConfigurationChangeEvent) => {
             if (event.affectsConfiguration('spec-command.suggest.motors') || event.affectsConfiguration('spec-command.suggest.counters')) {
                 this.updateMnemonicRefBook();
@@ -71,7 +71,7 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
             }
         };
 
-        /** Event listener for workspace trust changes. */
+        /** Handle `onDidGrantWorkspaceTrust` events. */
         const workspaceTrustDidGrantListener = (_e: void) => {
             this.loadUserDefinedDictionaries(true, 'workspace');
             this.updateSnippetRefBook();
@@ -79,26 +79,31 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
 
         /** Custom QuickPickItem interface for dictionaries. */
         interface QuickPickItemForDict extends vscode.QuickPickItem {
-            scope: lang.DictParserResult['scope'];
+            scope: lang.DictionaryParseData['scope'];
             template?: 'empty' | 'workspaceSymbols' | undefined;
         }
 
         /**
-         * Command handler for showing the content of dictionary as a virtual document in Markdown format.
-         * This function simply tells the application to open a URI for the selected dictionary.
-         * The content generation is delegated to the TextDocumentContentProvider (i.e. this controller).
+         * Show dictionary content in Markdown format ('spec-command.showDictionaryPreview').
+         * 
+         * This function simply opens a URI with a specific scheme and the
+         * content generation is delegated to the `TextDocumentContentProvider`
+         * (i.e. this controller).
          */
-        const showDictionaryPreviewCommandHandler = async (..._args: any[]) => {
-            // Prepare a quick pick list of built-in dictionary and user-defined dictionaries in the global/workspace state.
+        const showDictionaryPreviewCallback = async (..._args: any[]) => {
+            // Prepare a quick pick list of built-in dictionary and user-
+            // defined dictionaries in the global/workspace state.
             const quickPickItems: QuickPickItemForDict[] = [
                 { label: vscode.l10n.t('Extension'), kind: vscode.QuickPickItemKind.Separator, scope: 'extension' },
-                { label: '[builtins]', scope: 'extension' },
+                { label: '[built-in]', scope: 'extension' },
             ];
             for (const { memento, scope, label } of this.dataStorageParams) {
                 const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries');
                 if (dictionaries && dictionaries.length > 0) {
                     quickPickItems.push({ label, kind: vscode.QuickPickItemKind.Separator, scope });
-                    dictionaries.forEach(dict => quickPickItems.push({ label: dict.identifier, description: dict.name, scope }));
+                    for (const dict of dictionaries) {
+                        quickPickItems.push({ label: dict.identifier, description: dict.name, scope });
+                    }
                 }
             }
 
@@ -106,54 +111,54 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
             const selectedItem = await vscode.window.showQuickPick(quickPickItems, {
                 placeHolder: vscode.l10n.t('Select a dictionary to preview'),
             });
-            if (!selectedItem) { return; } // Exit if the user cancels.
+            if (selectedItem === undefined) { return; } // Exit if the user cancels.
 
             // Create a URI for the selected dictionary and ask the application to open it.
             // For the extension to recognize the content as a markdown document, append ".md" suffix to the URI path.
-            let uri: vscode.Uri | undefined;
+            let uri: vscode.Uri;
             if (selectedItem.scope === 'extension') {
-                if (selectedItem.label === '[builtins]') {
-                    uri = vscode.Uri.parse(BUILTIN_DICT_URI + '.md');
-                }
+                uri = vscode.Uri.parse(BUILTIN_DICT_URI + '.md', true);
             } else if (selectedItem.scope === 'global') {
-                uri = vscode.Uri.parse(GLOBAL_DICT_BASEURI + '/' + selectedItem.label + '.md');
+                uri = vscode.Uri.parse(GLOBAL_DICT_BASEURI + '/' + selectedItem.label + '.md', true);
             } else if (selectedItem.scope === 'workspace') {
-                uri = vscode.Uri.parse(WORKSPACE_DICT_BASEURI + '/' + selectedItem.label + '.md');
+                uri = vscode.Uri.parse(WORKSPACE_DICT_BASEURI + '/' + selectedItem.label + '.md', true);
+            } else {
+                return; // Exit if the scope is invalid (should not happen).
             }
 
-            // If the URI is created successfully, open it with the preview mode according to the user setting.
-            if (uri) {
-                uri = uri.with({ query: 'dictionaryPreview' });
+            // Open the URI in the editor with the appropriate view option
+            // based on the user's configuration.
+            uri = uri.with({ query: 'dictionaryPreview' });
 
-                type DictionaryPreviewOption = 'markdown' | 'preview' | 'markdown+preview';
-                const option = vscode.workspace.getConfiguration('spec-command').get<DictionaryPreviewOption>('dictionaryPreview', 'preview');
+            type DictionaryPreviewOption = 'markdown' | 'preview' | 'markdown+preview';
+            const option = vscode.workspace.getConfiguration('spec-command').get<DictionaryPreviewOption>('dictionaryPreview', 'preview');
 
-                if (option === 'preview') {
-                    // Show preview directly without showing the source markdown document.
-                    // While not documented (AFAIK), the 'markdown.showPreview' command can accept a URI as an argument to specify which document to preview.
-                    await vscode.commands.executeCommand('markdown.showPreview', uri);
-                    return;
-                } else if (option === 'markdown' || option === 'markdown+preview') {
-                    // Show the source markdown document.
-                    // If the option is 'markdown+preview', also show the preview.
-                    await vscode.window.showTextDocument(uri, { preview: false });
-                    if (option === 'markdown+preview') {
-                        await vscode.commands.executeCommand('markdown.showPreview');
-                    }
-                }
+            if (option === 'preview') {
+                // Show the preview only, without the source.
+                // While not documented (AFAIK), 'markdown.showPreview' command
+                // can accept a URI of a source document as the first argument.
+                await vscode.commands.executeCommand('markdown.showPreview', uri);
+                return;
+            } else if (option === 'markdown') {
+                // Show the source markdown document.
+                await vscode.window.showTextDocument(uri, { preview: false });
+            } else if (option === 'markdown+preview') {
+                // Show the source markdown document and the preview.
+                await vscode.window.showTextDocument(uri, { preview: false });
+                await vscode.commands.executeCommand('markdown.showPreview');
             }
         };
 
-        /**
-         * Command handler for showing the content of dictionary in JSON format as a new document.
-         */
-        const showDictionarySourceCommandHandler = async (..._args: any[]) => {
+        /** Show dictionary content in JSON format ('spec-command.showDictionarySource'). */
+        const showDictionarySourceCallback = async (..._args: any[]) => {
             // Prepare a quick pick list of dictionaries in the global/workspace state.
             const quickPickItems: QuickPickItemForDict[] = [];
             for (const { memento, scope, label } of this.dataStorageParams) {
                 const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries', []);
                 quickPickItems.push({ label, kind: vscode.QuickPickItemKind.Separator, scope });
-                dictionaries.forEach(dict => quickPickItems.push({ label: dict.identifier, description: dict.name, scope }));
+                for (const dict of dictionaries) {
+                    quickPickItems.push({ label: dict.identifier, description: dict.name, scope });
+                }
                 quickPickItems.push({ label: `[${scope}-empty]`, description: vscode.l10n.t('new dictionary with empty content'), scope, template: 'empty' });
                 if (vscode.workspace.workspaceFolders) {
                     quickPickItems.push({ label: `[${scope}-template]`, description: vscode.l10n.t('new dictionary with current workspace symbols'), scope, template: 'workspaceSymbols' });
@@ -163,7 +168,7 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
             // Show a quick pick dialog to select a dictionary.
             const placeHolder = vscode.l10n.t('Select a dictionary to view or edit');
             const selectedItem = await vscode.window.showQuickPick(quickPickItems, { placeHolder });
-            if (!selectedItem) { return; } // Exit if the user cancels.
+            if (selectedItem === undefined) { return; } // Exit if the user cancels.
 
             // Fetch the dictionary from the global/workspace state or create a new dictionary.
             let dict: lang.CategorizedDictionary | undefined;
@@ -172,7 +177,7 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 const memento = selectedItem.scope === 'global' ? context.globalState : context.workspaceState;
                 const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries', []);
                 dict = dictionaries.find(dict => dict.identifier === selectedItem.label);
-                if (!dict) {
+                if (dict === undefined) {
                     vscode.window.showErrorMessage(vscode.l10n.t('Failed to load the dictionary content.'));
                     return;
                 }
@@ -182,13 +187,13 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 // Else, create an empty dictionary.
                 const refBookEntries: [string, lang.ReferenceItem][] = [];
 
-                if (selectedItem.template === 'workspaceSymbols' && this.fileUpdateSessionMap) {
-                    for (const [uriString, session] of this.fileUpdateSessionMap.entries()) {
+                if (selectedItem.template === 'workspaceSymbols' && this.workspaceController) {
+                    for (const [uriString, result] of this.workspaceController.parseResults.entries()) {
                         // Local variables are not exported.
                         if (uriString === lang.ACTIVE_FILE_URI) { continue; }
 
                         // Skip files that are not parsed successfully.
-                        const refBook = (await session.promise)?.refBook;
+                        const refBook = (await result)?.refBook;
                         if (refBook === undefined) { continue; }
 
                         refBookEntries.push(...refBook.entries());
@@ -213,10 +218,8 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
             }
         };
 
-        /**
-         * Command handler for registering a dictionary from the text content of the active editor.
-         */
-        const registerDictionaryCommandHandler = async (..._args: any[]) => {
+        /** Register editor content as a dictionary ('spec-command.registerDictionary'). */
+        const registerDictionaryCallback = async (..._args: any[]) => {
             // Check if text content of active editor is a valid JSON.
             const editor = vscode.window.activeTextEditor;
             let obj: lang.CategorizedDictionary | null | undefined;
@@ -266,18 +269,11 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 return;
             }
 
-            let storageLabel: string;
-            let uriString: string;
-            let memento: vscode.Memento;
-            if (obj.scope === 'global') {
-                storageLabel = vscode.l10n.t('User');
-                uriString = GLOBAL_DICT_BASEURI + '/' + obj.identifier;
-                memento = context.globalState;
-            } else { // if (obj.scope === 'workspace') {
-                storageLabel = vscode.l10n.t('Workspace');
-                uriString = WORKSPACE_DICT_BASEURI + '/' + obj.identifier;
-                memento = context.workspaceState;
-            }
+            const [memento, baseUriString, storageLabel] = obj.scope === 'global' ?
+                [context.globalState, GLOBAL_DICT_BASEURI, vscode.l10n.t('User')] :
+                [context.workspaceState, WORKSPACE_DICT_BASEURI, vscode.l10n.t('Workspace')];
+            const uriString = baseUriString + '/' + obj.identifier;
+
             const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries', []);
 
             // Show confirmation if a dictionary with the same identifier already exists in the target storage,
@@ -291,8 +287,8 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                     vscode.l10n.t('OK'));
             if (flag === vscode.l10n.t('OK')) {
                 try {
-                    const dictParserResult = lang.convertFromCategorizedDictionary(obj);
-                    this.updateSessionMap.set(uriString, { promise: Promise.resolve(dictParserResult) });
+                    const dictParseData = lang.convertFromCategorizedDictionary(obj);
+                    this.parseResults.set(uriString, dictParseData);
                 } catch (error) {
                     const errorMessage = error instanceof Error ? error.message : String(error);
                     vscode.window.showErrorMessage(vscode.l10n.t('Failed to convert dictionary. {0}', errorMessage));
@@ -313,17 +309,17 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
             }
         };
 
-        /**
-         * Command handler for deleting a dictionary from the global/workspace state.
-         */
-        const deleteDictionaryCommandHandler = async (_args: any[]) => {
+        /** Delete a dictionary from the state ('spec-command.deleteDictionary'). */
+        const deleteDictionaryCallback = async (_args: any[]) => {
             // Prepare a quick pick list of user-defined dictionaries in the global/workspace state.
             const quickPickItems: QuickPickItemForDict[] = [];
             for (const { memento, scope, label } of this.dataStorageParams) {
                 const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries');
                 if (dictionaries && dictionaries.length > 0) {
                     quickPickItems.push({ label, scope, kind: vscode.QuickPickItemKind.Separator });
-                    dictionaries.forEach(dict => quickPickItems.push({ label: dict.identifier, description: dict.name, scope }));
+                    for (const dict of dictionaries) {
+                        quickPickItems.push({ label: dict.identifier, description: dict.name, scope });
+                    }
                 }
             }
 
@@ -347,71 +343,73 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 vscode.l10n.t('OK')
             );
             if (flag === vscode.l10n.t('OK')) {
-                let uriString: string;
-                let memento: vscode.Memento;
-                if (selectedItem.scope === 'global') {
-                    uriString = GLOBAL_DICT_BASEURI + '/' + selectedItem.label;
-                    memento = context.globalState;
-                } else { // if (selectedItem.scope === 'workspace') {
-                    uriString = WORKSPACE_DICT_BASEURI + '/' + selectedItem.label;
-                    memento = context.workspaceState;
-                }
+                const [memento, baseUriString] = selectedItem.scope === 'global' ?
+                    [context.globalState, GLOBAL_DICT_BASEURI] :
+                    [context.workspaceState, WORKSPACE_DICT_BASEURI];
+                const uriString = baseUriString + '/' + selectedItem.label;
+
                 const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries', []).filter(
                     dict => dict.identifier !== selectedItem.label
                 );
                 memento.update('dictionaries', dictionaries);
-                this.updateSessionMap.delete(uriString);
+                this.parseResults.delete(uriString);
 
                 // [spec-command specific code]
                 this.updateSnippetRefBook();
             }
         };
 
-        /**
-         * Command handler for reloading dictionaries from the global/workspace state.
-         */
-        const reloadDictionariesCommandHandler = async (_args: any[]) => {
+        /** Reload dictionaries from the state ('spec-command.reloadDictionaries'). */
+        const reloadDictionariesCallback = async (_args: any[]) => {
             this.loadUserDefinedDictionaries(true);
             this.updateSnippetRefBook();
         };
 
         // Register command and event handlers.
         context.subscriptions.push(
-            // Register command handlers.
-            vscode.commands.registerCommand('spec-command.showDictionaryPreview', showDictionaryPreviewCommandHandler),
-            vscode.commands.registerCommand('spec-command.showDictionarySource', showDictionarySourceCommandHandler),
-            vscode.commands.registerCommand('spec-command.registerDictionary', registerDictionaryCommandHandler),
-            vscode.commands.registerCommand('spec-command.deleteDictionary', deleteDictionaryCommandHandler),
-            vscode.commands.registerCommand('spec-command.reloadDictionaries', reloadDictionariesCommandHandler),
-            // Register providers.
-            vscode.workspace.registerTextDocumentContentProvider('spec-command', this),
             // Register event handlers.
             vscode.workspace.onDidChangeConfiguration(configurationDidChangeListener),
             vscode.workspace.onDidGrantWorkspaceTrust(workspaceTrustDidGrantListener),
+            // Register command handlers.
+            vscode.commands.registerCommand('spec-command.showDictionaryPreview', showDictionaryPreviewCallback),
+            vscode.commands.registerCommand('spec-command.showDictionarySource', showDictionarySourceCallback),
+            vscode.commands.registerCommand('spec-command.registerDictionary', registerDictionaryCallback),
+            vscode.commands.registerCommand('spec-command.deleteDictionary', deleteDictionaryCallback),
+            vscode.commands.registerCommand('spec-command.reloadDictionaries', reloadDictionariesCallback),
+            // Register providers.
+            vscode.workspace.registerTextDocumentContentProvider('spec-command', this),
         );
 
-        // Ask the user to re-register old dictionaries whose key is not 'dictionaries'.
+        // Migrate old format dictionaries from the global/workspace state to
+        // the new format.
         for (const { memento, label, scope } of this.dataStorageParams) {
-            const oldKeys = memento.keys().filter(key => key !== 'dictionaries');
-            for (const oldKey of oldKeys) {
-                const dict = memento.get<lang.CategorizedDictionary>(oldKey);
-                if (dict) {
-                    const flag = this.showDictionarySourceDocument(dict, scope);
-                    if (flag) {
-                        vscode.window.showErrorMessage(
-                            vscode.l10n.t('Old format dictionary named \"{0}\" is found in {1} store. Re-register it using the [Register Editor Content as User-Defined Dictionary]({2}) command, if you need it. Are you ready to remove the old dictionary from the store?', oldKey, label, 'command:spec-command.registerDictionary'),
-                            vscode.l10n.t('Yes'),
-                            vscode.l10n.t('No')
-                        ).then(answer => {
-                            if (answer === vscode.l10n.t('Yes')) {
-                                memento.update(oldKey, undefined);
-                            }
-                        });
-                    } else {
-                        vscode.window.showErrorMessage(
-                            vscode.l10n.t('Old format dictionary named \"{0}\" is found in {1} store but cannot be shown because the editor with the same name is already in use. Reactivate the extension after closing the editor.', oldKey, label),
-                        );
-                    }
+            for (const key of memento.keys()) {
+                // Skip the key 'dictionaries' which is the new format for
+                // storing user-defined dictionaries.
+                if (key === 'dictionaries') { continue; }
+
+                const dict = memento.get<lang.CategorizedDictionary>(key);
+                if (dict === undefined) { continue; }
+                if (typeof dict !== "object" || Array.isArray(dict)) { continue; }
+
+                // Show a editor with the content of the old dictionary and ask
+                // the user to re-register it. If failed to show the editor,
+                // show an error message instead.
+                const flag = this.showDictionarySourceDocument(dict, scope);
+                if (flag) {
+                    vscode.window.showErrorMessage(
+                        vscode.l10n.t('Old format dictionary named \"{0}\" is found in {1} store. Re-register it using the [Register Editor Content as User-Defined Dictionary]({2}) command, if you need it. Are you ready to delete the old dictionary from the store?', key, label, 'command:spec-command.registerDictionary'),
+                        vscode.l10n.t('Delete'),
+                        vscode.l10n.t('Cancel')
+                    ).then(answer => {
+                        if (answer === vscode.l10n.t('Delete')) {
+                            memento.update(key, undefined);
+                        }
+                    });
+                } else {
+                    vscode.window.showErrorMessage(
+                        vscode.l10n.t('Old format dictionary named \"{0}\" is found in {1} store but cannot be shown because the editor with the same name is already in use. Reactivate the extension after closing the editor.', key, label),
+                    );
                 }
             }
         }
@@ -420,8 +418,8 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
         context.globalState.setKeysForSync(['dictionaries']);
     }
 
-    // Override the method in the base class to provide custom descriptions for completion items.
-    // For entries in a built-in or user-defined dictionary, it returns a descriptive label.
+    // Override the method to provide a short label for completion items in the
+    // dictionary.
     protected override getCompletionItemLabelDescription(uriString: string): string | undefined {
         if (uriString === BUILTIN_DICT_URI) {
             return '[built-in]';
@@ -438,7 +436,8 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
         }
     }
 
-    // Override the method in the base class to provide short text on hover and resolved completion items.
+    // Override the method to provide short text on hover and resolved
+    // completion items.
     protected override getSignatureComment(categoryLabel: string, uriString: string): string {
         if (uriString === BUILTIN_DICT_URI) {
             return `built-in ${categoryLabel}`;
@@ -457,7 +456,7 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
 
     /**
      * Update the reference database for motor and counter mnemonics.
-     * Invoked when initialization completed or configuration modified. 
+     * Called when initialization completed or configuration modified.
      */
     private updateMnemonicRefBook() {
         const settings: { category: 'motor' | 'counter'; configKey: string; configDefault: Record<string, string> }[] = [
@@ -478,28 +477,28 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
             }
         }
 
-        this.updateSessionMap.set(SETTING_DICT_URI, { promise: Promise.resolve({ identifier: 'setting', scope: 'extension', refBook }) });
+        this.parseResults.set(SETTING_DICT_URI, { identifier: 'setting', scope: 'extension', refBook });
     }
 
     /**
      * Update the reference database for snippets.
-     * Invoked when initialization completed or configuration modified. 
+     * Called when initialization completed or configuration modified.
      */
     private async updateSnippetRefBook() {
         // Collect motor and counter mnemonics from setting and user-defined dictionaries.
         const counterMnemonics: string[] = [];
         const motorMnemonics: string[] = [];
-        const parserResults = await Promise.all(
-            [...this.updateSessionMap.entries()].filter(
-                ([uriString, _session]) => uriString === SETTING_DICT_URI || uriString.startsWith(GLOBAL_DICT_BASEURI) || uriString.startsWith(WORKSPACE_DICT_BASEURI)
-            ).map(
-                ([_uriString, session]) => session.promise
-            )
-        );
-        for (const parserResult of parserResults) {
-            if (!parserResult) { continue; }
+        for (const [uriString, result] of this.parseResults.entries()) {
+            // Skip dictionaries that are not relevant to motor/counter mnemonics.
+            if (
+                uriString !== SETTING_DICT_URI &&
+                !uriString.startsWith(GLOBAL_DICT_BASEURI) &&
+                !uriString.startsWith(WORKSPACE_DICT_BASEURI)
+            ) {
+                continue;
+            }
 
-            for (const [key, item] of parserResult.refBook) {
+            for (const [key, item] of result.refBook) {
                 if (item.category === 'counter') {
                     counterMnemonics.push(key);
                 } else if (item.category === 'motor') {
@@ -534,7 +533,7 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 refBook.set(key, { signature, description, snippet, category: 'snippet' });
             }
         }
-        this.updateSessionMap.set(SNIPPET_DICT_URI, { promise: Promise.resolve({ identifier: 'snippets', scope: 'extension', refBook }) });
+        this.parseResults.set(SNIPPET_DICT_URI, { identifier: 'snippets', scope: 'extension', refBook });
     }
 
     /**
@@ -551,8 +550,11 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
         for (const { scope, memento } of dataStorageParams) {
             const baseUriString = scope === 'global' ? GLOBAL_DICT_BASEURI : WORKSPACE_DICT_BASEURI;
             if (clearExisting) {
-                const urisToRemove = [...this.updateSessionMap.keys()].filter(uriString => uriString.startsWith(baseUriString + '/'));
-                urisToRemove.forEach(uriString => this.updateSessionMap.delete(uriString));
+                for (const uriString of this.parseResults.keys()) {
+                    if (uriString.startsWith(baseUriString + '/')) {
+                        this.parseResults.delete(uriString);
+                    }
+                }
             }
 
             let dictionariesInclude: string[];
@@ -573,10 +575,8 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
                 if (dict && typeof dict === 'object' && 'kind' in dict && dict.kind === 'spec-command.dictionary' && 'identifier' in dict && typeof dict.identifier === 'string') {
                     if (dictionariesInclude.length === 0 || dictionariesInclude.includes(dict.identifier)) {
                         const uriString = baseUriString + '/' + dict.identifier;
-                        const promise = new Promise<lang.DictParserResult>(
-                            resolve => { resolve(lang.convertFromCategorizedDictionary(dict as lang.CategorizedDictionary)); }
-                        );
-                        this.updateSessionMap.set(uriString, { promise });
+                        const dictParseData = lang.convertFromCategorizedDictionary(dict as lang.CategorizedDictionary);
+                        this.parseResults.set(uriString, dictParseData);
                     }
                 }
             }
@@ -589,7 +589,7 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
      * @param scope The scope of the dictionary.
      * @returns A boolean indicating whether the document was shown. Returns false if a document with the same URI is already open in the editor, true otherwise.
      */
-    private showDictionarySourceDocument(dict: lang.CategorizedDictionary, scope: lang.DictParserResult['scope']) {
+    private showDictionarySourceDocument(dict: lang.CategorizedDictionary, scope: lang.DictionaryParseData['scope']) {
         // Create a URI for the new untitled document with a sanitized name based on the dictionary identifier.
         const name = (dict.identifier ?? 'untitled')
             .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
@@ -620,7 +620,8 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
     }
 
     // Required implementation of vscode.TextDocumentContentProvider.
-    public async provideTextDocumentContent(uri: vscode.Uri, token: vscode.CancellationToken): Promise<string | undefined> {
+    public provideTextDocumentContent(uri: vscode.Uri, token: vscode.CancellationToken): vscode.ProviderResult<string> {
+
         /** Helper function to format a reference item as Markdown. */
         const getFormattedStringForItem = (item: Omit<lang.ReferenceItem, 'category'>) => {
             let mdText = `\`${item.signature}\``;
@@ -639,26 +640,27 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
             return mdText;
         };
 
-        if (token.isCancellationRequested) { return undefined; }
-
-        // The URI must have the following format: 'spec-command://{extension|global|workspace}/{identifier}.md?dictionaryPreview'
+        // The URI must have the following format:
+        // 'spec-command://{extension|global|workspace}/{identifier}.md?dictionaryPreview'
         if (uri.scheme !== 'spec-command' || uri.query !== 'dictionaryPreview' || !uri.path.endsWith('.md')) {
             return undefined;
         }
 
-        // Create a URI string for the dictionary by removing the '.md' suffix and query part from the URI,
+        // Create a URI string for the source code and get the parseing result for it.
         let uriString = uri.with({ query: '' }).toString(); // Remove the query part.
         uriString = uriString.substring(0, uriString.length - 3); // Remove '.md' suffix.
         if (uriString !== BUILTIN_DICT_URI && !uriString.startsWith(GLOBAL_DICT_BASEURI) && !uriString.startsWith(WORKSPACE_DICT_BASEURI)) {
             return undefined;
         }
+        const result = this.parseResults.get(uriString);
+        if (token.isCancellationRequested) { return undefined; }
 
-        // Check if the parser result for the URI is available.
-        const parserResult = await this.updateSessionMap.get(uriString)?.promise;
-        if (!parserResult) { return undefined; }
+        // Skip if parsing failed.
+        if (!result) { return undefined; }
 
-        // Convert the parser result into a categorized dictionary and generate Markdown text for the preview.
-        const dictionary = lang.convertToCategorizedDictionary(parserResult);
+        // Convert the parsing result into a categorized dictionary and
+        // generate Markdown text for the preview.
+        const dictionary = lang.convertToCategorizedDictionary(result);
 
         // Add heading for the dictionary.
         let mdText = `# ${dictionary.name ?? dictionary.identifier} (${dictionary.scope})\n\n`;
@@ -691,20 +693,3 @@ export class DictionaryController extends Controller<lang.UpdateSession<lang.Dic
     }
 }
 
-async function loadDictionary(fileUri: vscode.Uri): Promise<lang.DictParserResult | undefined> {
-    try {
-        const uint8Array = await vscode.workspace.fs.readFile(fileUri);
-        const decodedString = await vscode.workspace.decode(uint8Array, { encoding: 'utf8' });
-        const dictionary: lang.CategorizedDictionary = JSON.parse(decodedString);
-        return lang.convertFromCategorizedDictionary(dictionary);
-    } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        const message = vscode.l10n.t('Failed to load dictionary for built-in symbols. {0}', errorMessage);
-
-        // Do not return a thenable object chained to `showErrorMessage()` so 
-        // that the return value of the function is resolved before the user
-        // takes an action against the dialog.
-        vscode.window.showErrorMessage(message);
-        return undefined;
-    }
-}

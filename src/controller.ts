@@ -18,6 +18,261 @@ const enum TruncationLevel {
     line
 }
 
+/**
+ * Abstract controller class that manages database for code hinting.
+ */
+export abstract class Controller<T extends lang.ParseResult> implements
+    vscode.CompletionItemProvider<lang.CompletionItem>,
+    vscode.HoverProvider,
+    vscode.SignatureHelpProvider {
+
+    protected readonly _parseResults: Map<string, T> = new Map();
+    protected specVersion: SemVer;
+
+    /** 
+     * Return the parse results used for code hinting. 
+     * 
+     * Subclasses may override this method to filter the results used for code hinting.
+     */
+    public get filteredParseResults(): ReadonlyMap<string, T> {
+        return this._parseResults;
+    }
+
+    /** Return all parse results. Subclasses should not override this method. */
+    public get parseResults(): Map<string, T> {
+        return this._parseResults;
+    }
+
+    constructor(context: vscode.ExtensionContext) {
+        this.specVersion = new SemVer(vscode.workspace.getConfiguration('spec-command').get<string>('specVersion', '6.13.4'));
+
+        /** Handle `onDidChangeConfiguration` events. */
+        const configurationDidChangeListener = (event: vscode.ConfigurationChangeEvent) => {
+            if (event.affectsConfiguration('spec-command.specVersion')) {
+                this.specVersion = new SemVer(vscode.workspace.getConfiguration('spec-command').get<string>('specVersion', '6.13.4'));
+            }
+        };
+
+        // Register event handlers and providers.
+        context.subscriptions.push(
+            vscode.workspace.onDidChangeConfiguration(configurationDidChangeListener),
+            vscode.languages.registerCompletionItemProvider(lang.SELECTOR, this),
+            vscode.languages.registerHoverProvider(lang.SELECTOR, this),
+            vscode.languages.registerSignatureHelpProvider(lang.SELECTOR, this, '(', ')', ','),
+        );
+    }
+
+    // Required implementation of vscode.CompletionItemProvider.
+    public async provideCompletionItems(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken, context: vscode.CompletionContext): Promise<vscode.CompletionList<lang.CompletionItem> | lang.CompletionItem[] | undefined> {
+        const range = document.getWordRangeAtPosition(position);
+        if (range === undefined) { return; }
+
+        const selectorName = document.getText(range);
+        if (!/^([a-zA-Z_][a-zA-Z0-9_]*|\$(\d+|\*|@|#|\$)?)$/.test(selectorName)) { return; }
+
+        const config = vscode.workspace.getConfiguration('spec-command.suggest').get<SuppressMessagesConfig>('suppressMessages', suppressMessagesConfig);
+        const suppressDetail = config['completionItem.label.detail'] ?? false;
+        const suppressDescription = config['completionItem.label.description'] ?? false;
+        const completionItems: lang.CompletionItem[] = [];
+
+        for (const [uriString, result] of this.filteredParseResults) {
+            const refBook = (await result)?.refBook;
+            if (token.isCancellationRequested) { return; }
+
+            // Skip if the symbol is not found in a file.
+            if (refBook === undefined) { continue; }
+
+            const description = suppressDescription ?
+                undefined :
+                this.getCompletionItemLabelDescription(uriString);
+
+            for (const [identifier, refItem] of refBook.entries()) {
+                // Skip items if unavailable.
+                if (refItem.available && !satisfies(this.specVersion, refItem.available.range)) {
+                    continue;
+                }
+
+                // Create a completion item.
+                const detail = (!suppressDetail && refItem.signature.startsWith(identifier)) ? refItem.signature.substring(identifier.length) : undefined;
+                const label: vscode.CompletionItemLabel = { label: identifier, detail, description };
+                const completionItem = new lang.CompletionItem(label, uriString, refItem.category);
+                if (refItem.snippet) {
+                    completionItem.insertText = new vscode.SnippetString(refItem.snippet);
+                }
+
+                // Add "Deprecated" tag if deprecated.
+                if (refItem.deprecated && satisfies(this.specVersion, refItem.deprecated.range)) {
+                    completionItem.tags = [vscode.CompletionItemTag.Deprecated];
+                }
+
+                // Add item to item list.
+                completionItems.push(completionItem);
+            }
+        }
+        return completionItems;
+    }
+
+    // Optional implementation of vscode.CompletionItemProvider.
+    public async resolveCompletionItem(completionItem: lang.CompletionItem, token: vscode.CancellationToken): Promise<lang.CompletionItem | undefined> {
+        const refUriString = completionItem.uriString;
+
+        const config = vscode.workspace.getConfiguration('spec-command.suggest').get<SuppressMessagesConfig>('suppressMessages', suppressMessagesConfig);
+        const truncationlevel = config['completionItem.documentation'] === true ? TruncationLevel.line : TruncationLevel.paragraph;
+
+        // Find the symbol information about the symbol.
+        const label = typeof completionItem.label === 'string' ? completionItem.label : completionItem.label.label;
+        const refItem = (await this.filteredParseResults.get(refUriString))?.refBook.get(label);
+        if (token.isCancellationRequested) { return; }
+
+        // Quit if the symbol is not found in the file.
+        if (refItem === undefined) { return; }
+
+        // Set the description of the completion item.
+        // If the main description exists, append it.
+        const documentation = new vscode.MarkdownString(truncateString(truncationlevel, refItem));
+
+        // If overloaded signature exists, append them.
+        if (refItem.overloads) {
+            for (const overload of refItem.overloads) {
+                // documentation.appendMarkdown('---');
+                documentation.appendCodeblock(overload.signature);
+                const truncatedString = truncateString(truncationlevel, overload);
+                if (truncatedString) {
+                    documentation.appendMarkdown(truncatedString);
+                }
+            }
+        }
+
+        // Copy completion item and update its properties.
+        const newCompletionItem = Object.assign({}, completionItem);
+        // const activeEditor = vscode.window.activeTextEditor;
+        // const isCurrentDocument = activeEditor ? activeEditor.document.uri.toString() === refUriString : false;
+        newCompletionItem.detail = this.getSignatureDescription(refItem, refUriString);
+        newCompletionItem.documentation = documentation;
+
+        return newCompletionItem;
+    }
+
+    // Required implementation of vscode.HoverProvider.
+    public async provideHover(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken): Promise<vscode.Hover | undefined> {
+        const range = document.getWordRangeAtPosition(position);
+        if (range === undefined) { return; }
+
+        const selectorName = document.getText(range);
+        if (!/^([a-zA-Z_][a-zA-Z0-9_]*|\$(\d+|\*|@|#|\$))$/.test(selectorName)) { return; }
+
+        const config = vscode.workspace.getConfiguration('spec-command.suggest').get<SuppressMessagesConfig>('suppressMessages', suppressMessagesConfig);
+        const truncationLevel = config['hover.contents'] === true ? TruncationLevel.paragraph : TruncationLevel.full;
+
+        // Start to seek if the selection is a proper identifier.
+        const contents: vscode.MarkdownString[] = [];
+
+        for (const [uriString, result] of this.filteredParseResults.entries()) {
+            const refItem = (await result)?.refBook.get(selectorName);
+            if (token.isCancellationRequested) { return; }
+
+            // Sskip if symbol is not found in a file.
+            if (refItem === undefined) { continue; }
+
+            // Create markdown text if symbol is found.
+            // const isCurrentDocument = document.uri.toString() === uriString;
+            let mainMarkdown = new vscode.MarkdownString().appendCodeblock(this.getSignatureDescription(refItem, uriString));
+
+            const truncatedString = truncateString(truncationLevel, refItem);
+            if (truncatedString) {
+                mainMarkdown = mainMarkdown.appendMarkdown(truncatedString);
+            }
+            contents.push(mainMarkdown);
+
+            // For overloaded functions, prepare additional markdown blocks.
+            if (refItem.overloads) {
+                for (const overload of refItem.overloads) {
+                    let overloadMarkdown = new vscode.MarkdownString().appendCodeblock(overload.signature);
+                    const truncatedString2 = truncateString(truncationLevel, overload);
+                    if (truncatedString2) {
+                        overloadMarkdown = overloadMarkdown.appendMarkdown(truncatedString2);
+                    }
+                    contents.push(overloadMarkdown);
+                }
+            }
+        }
+        return contents.length > 0 ? new vscode.Hover(contents) : undefined;
+    }
+
+    // Required implementation of vscode.SignatureHelpProvider.
+    public async provideSignatureHelp(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken, context: vscode.SignatureHelpContext): Promise<vscode.SignatureHelp | undefined> {
+        const signatureHint = parseSignatureInEditing(document.lineAt(position.line).text, position.character);
+        if (signatureHint === undefined) { return; }
+
+        const config = vscode.workspace.getConfiguration('spec-command.suggest').get<SuppressMessagesConfig>('suppressMessages', suppressMessagesConfig);
+        const truncationLevel = config['signatureHelp.signatures.documentation'] === true ? TruncationLevel.paragraph : TruncationLevel.full;
+
+        for (const result of this.filteredParseResults.values()) {
+            const refItem = (await result)?.refBook.get(signatureHint.signature);
+            if (token.isCancellationRequested) { return; }
+
+            // Skip if symbol is not found in a file or symbol is not the one for a function.
+            if (refItem === undefined || refItem.category !== 'function') { continue; }
+
+            const signatureHelp = new vscode.SignatureHelp();
+            const overloads = refItem.overloads ?? [{ signature: refItem.signature, description: refItem.description }];
+
+            for (const overload of overloads) {
+                // Assume that usage.signature must exist.
+                const signatureInformation = new vscode.SignatureInformation(overload.signature);
+                const truncatedString = truncateString(truncationLevel, overload);
+                if (truncatedString) {
+                    signatureInformation.documentation = new vscode.MarkdownString(truncatedString);
+                }
+                const parameters = getParameterInformation(overload.signature);
+                if (parameters) {
+                    signatureInformation.parameters = parameters;
+                }
+                signatureHelp.signatures.push(signatureInformation);
+            }
+
+            signatureHelp.activeParameter = signatureHint.argumentIndex;
+
+            if (context.activeSignatureHelp && context.activeSignatureHelp.signatures[0].label === signatureHelp.signatures[0].label) {
+                signatureHelp.activeSignature = context.activeSignatureHelp.activeSignature;
+            } else {
+                signatureHelp.activeSignature = 0;
+            }
+
+            if (signatureHelp.activeSignature >= signatureHelp.signatures.length) {
+                signatureHelp.activeSignature = signatureHelp.signatures.length;
+            }
+            return signatureHelp;
+        }
+    }
+
+    /**
+     * Get description to be shown at the right side of a completion item.
+     * Typical return value is the relative path of the file where the symbol is defined.
+     */
+    protected abstract getCompletionItemLabelDescription(uriString: string): string | undefined;
+
+    /**
+     * Get text to be shown aside the signature on the hover and resolved completion item.
+     * Typical return value is short text about the type (category) of the symbol and some other information.
+     */
+    protected abstract getSignatureComment(categoryLabel: string, uriString: string): string;
+
+    /**
+     * Get the description about to be shown on the hover and in the resolved completion item.
+     * The default implementation returns the symbol signature and the file where the symbol is defined.
+     */
+    private getSignatureDescription(item: lang.ReferenceItem, itemUriString: string): string {
+        const symbolLabel = this.getSignatureComment(lang.getLabelForCategory(item.category), itemUriString);
+
+        let mainText = `${item.signature} # ${symbolLabel}`;
+        if (item.overloads && item.overloads.length > 1) {
+            mainText += `, ${item.overloads.length} overloads`;
+        }
+        return mainText;
+    }
+}
+
 function truncateString(level: TruncationLevel, item: { description?: string, deprecated?: lang.VersionRange, available?: lang.VersionRange }): string | undefined {
     let truncatedString: string | undefined;
     if (item.description) {
@@ -84,253 +339,4 @@ function parseSignatureInEditing(line: string, position: number) {
     }
 
     return prevMatch ? { 'signature': prevMatch[2], 'argumentIndex': substr.split(',').length - 1 } : undefined;
-}
-
-/**
- * Abstract class for a main controller.
- */
-export abstract class Controller<T extends lang.UpdateSession> implements vscode.CompletionItemProvider<lang.CompletionItem>, vscode.HoverProvider, vscode.SignatureHelpProvider {
-
-    // In JavaScript, equality comparison (`==` and `===`) of two different objects
-    // is always `false`, regardless of the equality of their values.
-    // Therefore, the string representation of the Uri object is used in the extension.
-    // String is a primitive type and thus, the equality comparision is based on the value.
-
-    public readonly updateSessionMap: Map<string, T> = new Map();
-    protected specVersion: SemVer;
-
-    constructor(context: vscode.ExtensionContext) {
-        this.specVersion = new SemVer(vscode.workspace.getConfiguration('spec-command').get<string>('specVersion', '6.13.4'));
-
-        const configurationDidChangeListener = (event: vscode.ConfigurationChangeEvent) => {
-            if (event.affectsConfiguration('spec-command.specVersion')) {
-                this.specVersion = new SemVer(vscode.workspace.getConfiguration('spec-command').get<string>('specVersion', '6.13.4'));
-            }
-        };
-
-        // Register providers and event handlers.
-        context.subscriptions.push(
-            vscode.languages.registerCompletionItemProvider(lang.SELECTOR, this),
-            vscode.languages.registerHoverProvider(lang.SELECTOR, this),
-            vscode.languages.registerSignatureHelpProvider(lang.SELECTOR, this, '(', ')', ','),
-            vscode.workspace.onDidChangeConfiguration(configurationDidChangeListener),
-        );
-    }
-
-    // Required implementation of vscode.CompletionItemProvider.    
-    public async provideCompletionItems(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken, context: vscode.CompletionContext): Promise<vscode.CompletionList<lang.CompletionItem> | lang.CompletionItem[] | undefined> {
-        if (token.isCancellationRequested) { return; }
-
-        const range = document.getWordRangeAtPosition(position);
-        if (range === undefined) { return; }
-
-        const selectorName = document.getText(range);
-        if (!/^([a-zA-Z_][a-zA-Z0-9_]*|\$(\d+|\*|@|#|\$)?)$/.test(selectorName)) { return; }
-
-        const config = vscode.workspace.getConfiguration('spec-command.suggest').get<SuppressMessagesConfig>('suppressMessages', suppressMessagesConfig);
-        const suppressDetail = config['completionItem.label.detail'] ?? false;
-        const suppressDescription = config['completionItem.label.description'] ?? false;
-        const completionItems: lang.CompletionItem[] = [];
-
-        for (const [uriString, session] of this.updateSessionMap) {
-            const refBook = (await session.promise)?.refBook;
-
-            if (token.isCancellationRequested) { return; }
-            if (refBook === undefined) { continue; }
-
-            const description = suppressDescription ?
-                undefined :
-                this.getCompletionItemLabelDescription(uriString);
-
-            for (const [identifier, refItem] of refBook.entries()) {
-                // Skip items if unavailable.
-                if (refItem.available && !satisfies(this.specVersion, refItem.available.range)) {
-                    continue;
-                }
-
-                // Create a completion item.
-                const detail = (!suppressDetail && refItem.signature.startsWith(identifier)) ? refItem.signature.substring(identifier.length) : undefined;
-                const label: vscode.CompletionItemLabel = { label: identifier, detail, description };
-                const completionItem = new lang.CompletionItem(label, uriString, refItem.category);
-                if (refItem.snippet) {
-                    completionItem.insertText = new vscode.SnippetString(refItem.snippet);
-                }
-
-                // Add "Deprecated" tag if deprecated.
-                if (refItem.deprecated && satisfies(this.specVersion, refItem.deprecated.range)) {
-                    completionItem.tags = [vscode.CompletionItemTag.Deprecated];
-                }
-
-                // Add item to item list.
-                completionItems.push(completionItem);
-            }
-        }
-        return completionItems;
-    }
-
-    // Optional implementation of vscode.CompletionItemProvider.
-    public async resolveCompletionItem(completionItem: lang.CompletionItem, token: vscode.CancellationToken): Promise<lang.CompletionItem | undefined> {
-        if (token.isCancellationRequested) { return; }
-
-        const refUriString = completionItem.uriString;
-
-        const config = vscode.workspace.getConfiguration('spec-command.suggest').get<SuppressMessagesConfig>('suppressMessages', suppressMessagesConfig);
-        const truncationlevel = config['completionItem.documentation'] === true ? TruncationLevel.line : TruncationLevel.paragraph;
-
-        // Find the symbol information about the symbol.
-        const label = typeof completionItem.label === 'string' ? completionItem.label : completionItem.label.label;
-        const refItem = (await this.updateSessionMap.get(refUriString)?.promise)?.refBook.get(label);
-
-        // Quit if cancelled or symbol is not found in the file.
-        if (token.isCancellationRequested) { return; }
-        if (refItem === undefined) { return; }
-
-        // Set the description of the completion item.
-        // If the main description exists, append it.
-        const documentation = new vscode.MarkdownString(truncateString(truncationlevel, refItem));
-
-        // If overloaded signature exists, append them.
-        if (refItem.overloads) {
-            for (const overload of refItem.overloads) {
-                // documentation.appendMarkdown('---');
-                documentation.appendCodeblock(overload.signature);
-                const truncatedString = truncateString(truncationlevel, overload);
-                if (truncatedString) {
-                    documentation.appendMarkdown(truncatedString);
-                }
-            }
-        }
-
-        // Copy completion item and update its properties.
-        const newCompletionItem = Object.assign({}, completionItem);
-        // const activeEditor = vscode.window.activeTextEditor;
-        // const isCurrentDocument = activeEditor ? activeEditor.document.uri.toString() === refUriString : false;
-        newCompletionItem.detail = this.getSignatureDescription(refItem, refUriString);
-        newCompletionItem.documentation = documentation;
-
-        return newCompletionItem;
-    }
-
-    // Required implementation of vscode.HoverProvider.
-    public async provideHover(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken): Promise<vscode.Hover | undefined> {
-        if (token.isCancellationRequested) { return; }
-
-        const range = document.getWordRangeAtPosition(position);
-        if (range === undefined) { return; }
-
-        const selectorName = document.getText(range);
-        if (!/^([a-zA-Z_][a-zA-Z0-9_]*|\$(\d+|\*|@|#|\$))$/.test(selectorName)) { return; }
-
-        const config = vscode.workspace.getConfiguration('spec-command.suggest').get<SuppressMessagesConfig>('suppressMessages', suppressMessagesConfig);
-        const truncationLevel = config['hover.contents'] === true ? TruncationLevel.paragraph : TruncationLevel.full;
-
-        // Start to seek if the selection is a proper identifier.
-        const contents: vscode.MarkdownString[] = [];
-
-        for (const [uriString, session] of this.updateSessionMap.entries()) {
-            const refItem = (await session.promise)?.refBook.get(selectorName);
-
-            // Quit if cancelled and skip if symbol is not found in a file.
-            if (token.isCancellationRequested) { return; }
-            if (refItem === undefined) { continue; }
-
-            // Create markdown text if symbol is found.
-            // const isCurrentDocument = document.uri.toString() === uriString;
-            let mainMarkdown = new vscode.MarkdownString().appendCodeblock(this.getSignatureDescription(refItem, uriString));
-
-            const truncatedString = truncateString(truncationLevel, refItem);
-            if (truncatedString) {
-                mainMarkdown = mainMarkdown.appendMarkdown(truncatedString);
-            }
-            contents.push(mainMarkdown);
-
-            // For overloaded functions, prepare additional markdown blocks.
-            if (refItem.overloads) {
-                for (const overload of refItem.overloads) {
-                    let overloadMarkdown = new vscode.MarkdownString().appendCodeblock(overload.signature);
-                    const truncatedString2 = truncateString(truncationLevel, overload);
-                    if (truncatedString2) {
-                        overloadMarkdown = overloadMarkdown.appendMarkdown(truncatedString2);
-                    }
-                    contents.push(overloadMarkdown);
-                }
-            }
-        }
-        return contents.length > 0 ? new vscode.Hover(contents) : undefined;
-    }
-
-    // Required implementation of vscode.SignatureHelpProvider.
-    public async provideSignatureHelp(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken, context: vscode.SignatureHelpContext): Promise<vscode.SignatureHelp | undefined> {
-        if (token.isCancellationRequested) { return; }
-
-        const signatureHint = parseSignatureInEditing(document.lineAt(position.line).text, position.character);
-        if (signatureHint === undefined) { return; }
-
-        const config = vscode.workspace.getConfiguration('spec-command.suggest').get<SuppressMessagesConfig>('suppressMessages', suppressMessagesConfig);
-        const truncationLevel = config['signatureHelp.signatures.documentation'] === true ? TruncationLevel.paragraph : TruncationLevel.full;
-
-        for (const session of this.updateSessionMap.values()) {
-            const refItem = (await session.promise)?.refBook.get(signatureHint.signature);
-
-            // Quit if cancelled and skip if symbol is not found in a file or symbol is not the one for function.
-            if (token.isCancellationRequested) { return; }
-            if (refItem === undefined || refItem.category !== 'function') { continue; }
-
-            const signatureHelp = new vscode.SignatureHelp();
-            const overloads = refItem.overloads ?? [{ signature: refItem.signature, description: refItem.description }];
-
-            for (const overload of overloads) {
-                // Assume that usage.signature must exist.
-                const signatureInformation = new vscode.SignatureInformation(overload.signature);
-                const truncatedString = truncateString(truncationLevel, overload);
-                if (truncatedString) {
-                    signatureInformation.documentation = new vscode.MarkdownString(truncatedString);
-                }
-                const parameters = getParameterInformation(overload.signature);
-                if (parameters !== undefined) {
-                    signatureInformation.parameters = parameters;
-                }
-                signatureHelp.signatures.push(signatureInformation);
-            }
-
-            signatureHelp.activeParameter = signatureHint.argumentIndex;
-
-            if ((context.activeSignatureHelp !== undefined) && (context.activeSignatureHelp.signatures[0].label === signatureHelp.signatures[0].label)) {
-                signatureHelp.activeSignature = context.activeSignatureHelp.activeSignature;
-            } else {
-                signatureHelp.activeSignature = 0;
-            }
-
-            if (signatureHelp.activeSignature >= signatureHelp.signatures.length) {
-                signatureHelp.activeSignature = signatureHelp.signatures.length;
-            }
-            return signatureHelp;
-        }
-    }
-
-    /**
-     * Get description to be shown at the right side of a completion item.
-     * Typical return value is the relative path of the file where the symbol is defined.
-     */
-    protected abstract getCompletionItemLabelDescription(uriString: string): string | undefined;
-
-    /**
-     * Get text to be shown aside the signature on the hover and resolved completion item.
-     * Typical return value is short text about the type (category) of the symbol and some other information.
-     */
-    protected abstract getSignatureComment(categoryLabel: string, uriString: string): string;
-
-    /**
-     * Get the description about to be shown on the hover and in the resolved completion item.
-     * The default implementation returns the symbol signature and the file where the symbol is defined.
-     */
-    private getSignatureDescription(item: lang.ReferenceItem, itemUriString: string): string {
-        const symbolLabel = this.getSignatureComment(lang.getLabelForCategory(item.category), itemUriString);
-
-        let mainText = `${item.signature} # ${symbolLabel}`;
-        if (item.overloads && item.overloads.length > 1) {
-            mainText += `, ${item.overloads.length} overloads`;
-        }
-        return mainText;
-    }
 }
