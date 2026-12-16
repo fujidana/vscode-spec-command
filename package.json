@@ -341,7 +341,7 @@
 		"test-web": "vscode-test-web --browserType=chromium --extensionDevelopmentPath=. --extensionTestsPath=dist/web/test/extensionTests.js",
 		"run-in-browser": "vscode-test-web --browserType=chromium --extensionDevelopmentPath=. .",
 		"js-yaml": "pnpm run '/^js-yaml:.+/'",
-		"js-yaml:scdict": "js-yaml syntaxes/built-in.scdict.yaml > src/built-in.scdict.json && node -e \"fs.cpSync('src/built-in.scdict.json', 'out/built-in.scdict.json')\"",
+		"js-yaml:scdict": "js-yaml syntaxes/spec-command.scdict.yaml > syntaxes/spec-command.scdict.json",
 		"js-yaml:snippets": "js-yaml syntaxes/spec-command.snippets.yaml > syntaxes/spec-command.snippets.json",
 		"js-yaml:tmLanguage": "js-yaml syntaxes/spec-command.tmLanguage.yaml > syntaxes/spec-command.tmLanguage.json",
 		"l10n-export": "pnpm dlx @vscode/l10n-dev export -o ./l10n ./src"
