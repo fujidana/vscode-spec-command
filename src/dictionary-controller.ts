@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
 import * as lang from './language';
 import { Controller } from './controller';
-import builtInDictionary from './built-in.scdict.json';
 
 const BUILTIN_DICT_URI = 'spec-command://extension/built-in';
 const SETTING_DICT_URI = 'spec-command://extension/setting';
@@ -31,7 +30,7 @@ const SNIPPET_TEMPLATES: Record<string, string> = {
 /**
  * A controller subclass that manages built-in and user-defined dictionaries.
  */
-export class DictionaryController extends Controller<lang.DictionaryParseData> implements vscode.TextDocumentContentProvider {
+export class DictionaryController extends Controller<Promise<lang.DictionaryParseData>> implements vscode.TextDocumentContentProvider {
     private readonly dataStorageParams: { memento: vscode.Memento; scope: 'global' | 'workspace'; label: string }[];
 
     public documentController: Controller<lang.ParseResult> | undefined;
@@ -46,8 +45,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
         ];
 
         // Load built-in symbol database bundled with the extension.
-        const dictParseData = lang.convertFromCategorizedDictionary(builtInDictionary);
-        this.parseResults.set(BUILTIN_DICT_URI, dictParseData);
+        this.loadBuiltinDictionary(context.extensionUri);
 
         // Load user-defined symbol database from the global (user) and workspace state.
         this.loadUserDefinedDictionaries(false);
@@ -298,8 +296,8 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
                     vscode.l10n.t('OK'));
             if (flag === vscode.l10n.t('OK')) {
                 try {
-                    const dictParseData = lang.convertFromCategorizedDictionary(obj);
-                    this.parseResults.set(uriString, dictParseData);
+                    const dictData = lang.convertFromCategorizedDictionary(obj);
+                    this.parseResults.set(uriString, Promise.resolve(dictData));
                 } catch (error) {
                     const errorMessage = error instanceof Error ? error.message : String(error);
                     vscode.window.showErrorMessage(vscode.l10n.t('Failed to convert dictionary. {0}', errorMessage));
@@ -345,7 +343,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
 
             // Else, show a quick pick digalog to select a dictionary.
             const selectedItem = await vscode.window.showQuickPick(quickPickItems, { placeHolder });
-            if (!selectedItem) { return; } // Exit if the user cancels.
+            if (selectedItem === undefined) { return; } // Exit if the user cancels.
 
             // Show additional confirmation and continue if the user confirms the deletion.
             const flag = await vscode.window.showWarningMessage(
@@ -488,7 +486,8 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
             }
         }
 
-        this.parseResults.set(SETTING_DICT_URI, { identifier: 'setting', scope: 'extension', refBook });
+        const dictData = { identifier: 'setting', scope: 'extension', refBook } as const;
+        this.parseResults.set(SETTING_DICT_URI, Promise.resolve(dictData));
     }
 
     /**
@@ -509,7 +508,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
                 continue;
             }
 
-            for (const [key, item] of result.refBook) {
+            for (const [key, item] of (await result).refBook) {
                 if (item.category === 'counter') {
                     counterMnemonics.push(key);
                 } else if (item.category === 'motor') {
@@ -544,7 +543,23 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
                 refBook.set(key, { signature, description, snippet, category: 'snippet' });
             }
         }
-        this.parseResults.set(SNIPPET_DICT_URI, { identifier: 'snippets', scope: 'extension', refBook });
+        const dictData = { identifier: 'snippets', scope: 'extension', refBook } as const;
+        this.parseResults.set(SNIPPET_DICT_URI, Promise.resolve(dictData));
+    }
+
+    /**
+     * Loads the built-in dictionary bundled with the extension.
+     */
+    private loadBuiltinDictionary(extensionUri: vscode.Uri) {
+        const promise = Promise.resolve().then(() => {
+            return vscode.workspace.fs.readFile(vscode.Uri.joinPath(extensionUri, 'syntaxes', 'spec-command.scdict.json'));
+        }).then(uint8array => {
+            return vscode.workspace.decode(uint8array, { encoding: 'utf-8' });
+        }).then(text => {
+            const dict = JSON.parse(text) as lang.CategorizedDictionary;
+            return lang.convertFromCategorizedDictionary(dict);
+        });
+        this.parseResults.set(BUILTIN_DICT_URI, promise);
     }
 
     /**
@@ -586,8 +601,8 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
                 if (dict && typeof dict === 'object' && 'kind' in dict && dict.kind === 'spec-command.dictionary' && 'identifier' in dict && typeof dict.identifier === 'string') {
                     if (dictionariesInclude.length === 0 || dictionariesInclude.includes(dict.identifier)) {
                         const uriString = baseUriString + '/' + dict.identifier;
-                        const dictParseData = lang.convertFromCategorizedDictionary(dict as lang.CategorizedDictionary);
-                        this.parseResults.set(uriString, dictParseData);
+                        const dictData = lang.convertFromCategorizedDictionary(dict as lang.CategorizedDictionary);
+                        this.parseResults.set(uriString, Promise.resolve(dictData));
                     }
                 }
             }
@@ -631,7 +646,7 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
     }
 
     // Required implementation of vscode.TextDocumentContentProvider.
-    public provideTextDocumentContent(uri: vscode.Uri, token: vscode.CancellationToken): vscode.ProviderResult<string> {
+    public async provideTextDocumentContent(uri: vscode.Uri, token: vscode.CancellationToken): Promise<string | undefined> {
 
         /** Helper function to format a reference item as Markdown. */
         const getFormattedStringForItem = (item: Omit<lang.ReferenceItem, 'category'>) => {
@@ -663,15 +678,15 @@ export class DictionaryController extends Controller<lang.DictionaryParseData> i
         if (uriString !== BUILTIN_DICT_URI && !uriString.startsWith(GLOBAL_DICT_BASEURI) && !uriString.startsWith(WORKSPACE_DICT_BASEURI)) {
             return undefined;
         }
-        const result = this.parseResults.get(uriString);
+        const dictData = await this.parseResults.get(uriString);
         if (token.isCancellationRequested) { return undefined; }
 
         // Skip if parsing failed.
-        if (!result) { return undefined; }
+        if (dictData === undefined) { return undefined; }
 
         // Convert the parsing result into a categorized dictionary and
         // generate Markdown text for the preview.
-        const dictionary = lang.convertToCategorizedDictionary(result);
+        const dictionary = lang.convertToCategorizedDictionary(dictData);
 
         // Add heading for the dictionary.
         let mdText = `# ${dictionary.name ?? dictionary.identifier} (${dictionary.scope})\n\n`;
