@@ -155,9 +155,9 @@ export class DocumentController extends Controller<lang.FileParseData> implement
 
         // Obtain the merged reference books from the current document, other documents, and workspace files,
         // and then analyze the document content with the merged reference books.
-        this.mergedReferenceBooks(newTokenSource.token).then(referenceBooks => {
-            if (referenceBooks === undefined || newTokenSource.token.isCancellationRequested) { return; }
-            const diagnostics = analyzeDocumentContent2(fileData, diagnosticRules, referenceBooks);
+        this.mergedRefBooksAsync(true, true, newTokenSource.token).then(refBookMap => {
+            if (refBookMap === undefined || newTokenSource.token.isCancellationRequested) { return; }
+            const diagnostics = analyzeDocumentContent2(fileData, diagnosticRules, [...refBookMap.values()]);
             this.diagnosticCollection.set(document.uri, diagnostics);
         }).catch(err => {
             if (!newTokenSource.token.isCancellationRequested) {
@@ -192,31 +192,38 @@ export class DocumentController extends Controller<lang.FileParseData> implement
     }
 
     /**
-     * Asynchronously obtain an array of reference books of both built-in
-     * symbols and those defined in files.     
-     * @returns Thenable that resolves to an array of reference books.
+     * Asynchronously obtain a Map object containing merged reference books.
+     * @param includeDictionaries Whether to include reference books from built-in and user-defined dictionaries.
+     * @param includeWorkspaces Whether to include reference books from workspaces.
+     * @param token The cancellation token.
+     * @param document The text document.
+     * @param position The position in the document.
+     * @returns Thenable that resolves to a Map of reference books.
      */
-    private async mergedReferenceBooks(token: vscode.CancellationToken) {
-        await this.workspaceController?.coreParseReady;
-        if (token.isCancellationRequested) { return undefined; }
+    private async mergedRefBooksAsync(includeDictionaries: boolean, includeWorkspaces: boolean, token?: vscode.CancellationToken, document?: vscode.TextDocument, position?: vscode.Position): Promise<Map<string, lang.ReferenceBook> | undefined> {
+        const refBookMap: Map<string, lang.ReferenceBook> = new Map();
 
-        const refBooks: lang.ReferenceBook[] = [];
-        // dictionaryParseSessionMap is set after the constructor is called, so it is safe to use the non-null assertion operator.
-        const promises = [
-            ...this.filteredParseResults().values(),
-            ...(this.dictionaryController?.filteredParseResults().values() ?? []),
-            ...(this.workspaceController?.filteredParseResults().values() ?? []),
-        ];
+        for (const [uriString, fileData] of this.filteredParseResults(document, position)) {
+            refBookMap.set(uriString, fileData.refBook);
+        }
 
-        const settledResults = await Promise.allSettled(promises);
-        if (token.isCancellationRequested) { return undefined; }
-
-        for (const settledResult of settledResults) {
-            if (settledResult.status === 'fulfilled' && settledResult.value) {
-                refBooks.push(settledResult.value.refBook);
+        if (includeDictionaries && this.dictionaryController !== undefined) {
+            for (const [uriString, dictResult] of this.dictionaryController.filteredParseResults(document, position)) {
+                refBookMap.set(uriString, (await dictResult).refBook);
+                if (token !== undefined && token.isCancellationRequested) { return undefined; }
             }
         }
-        return refBooks;
+
+        if (includeWorkspaces && this.workspaceController !== undefined) {
+            await this.workspaceController?.coreParseReady;
+            if (token !== undefined && token.isCancellationRequested) { return undefined; }
+
+            for (const [uriString, fileResult] of this.workspaceController.filteredParseResults(document, position)) {
+                refBookMap.set(uriString, (await fileResult)?.refBook ?? new Map());
+                if (token !== undefined && token.isCancellationRequested) { return undefined; }
+            }
+        }
+        return refBookMap;
     }
 
     // Override the method in the base class to provide custom descriptions for completion items.
@@ -236,24 +243,21 @@ export class DocumentController extends Controller<lang.FileParseData> implement
 
     // Required implementation of vscode.DefinitionProvider.
     public async provideDefinition(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken): Promise<vscode.Definition | vscode.DefinitionLink[] | undefined> {
-        if (token.isCancellationRequested) { return; }
-
         const range = document.getWordRangeAtPosition(position);
-        if (range === undefined) { return; }
+        if (range === undefined) { return undefined; }
 
         const selectorName = document.getText(range);
-        if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(selectorName)) { return; }
+        if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(selectorName)) { return undefined; }
+
+        const mergedRefBooks = await this.mergedRefBooksAsync(false, true, token, document, position);
+        if (token.isCancellationRequested || mergedRefBooks === undefined) { return undefined; }
 
         // Seek the identifier.
         const locations: vscode.Location[] = [];
-        for (const [uriString, result] of this.filteredParseResults(document, position)) {
-            const uri = (uriString === lang.ACTIVE_FILE_URI) ? document.uri : vscode.Uri.parse(uriString);
-
-            // Scan all types of symbols in the database of the respective files.
-            const refItem = (await result)?.refBook.get(selectorName);
-            if (token.isCancellationRequested) { return; }
-
-            if (refItem && refItem.location) {
+        for (const [uriString, refBook] of mergedRefBooks) {
+            const refItem = refBook.get(selectorName);
+            if (refItem?.location !== undefined) {
+                const uri = (uriString === lang.ACTIVE_FILE_URI) ? document.uri : vscode.Uri.parse(uriString, true);
                 locations.push(new vscode.Location(uri, lang.convertRange(refItem.location)));
             }
         }
