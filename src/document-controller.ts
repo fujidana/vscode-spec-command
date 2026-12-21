@@ -124,8 +124,8 @@ export class DocumentController extends Controller<lang.FileParseData> implement
             const config = vscode.workspace.getConfiguration('spec-command.problems', document);
             const diagnosticRules = config.get('rules', lang.defaultDiagnosticRules);
 
-            const parseData = analyzeDocumentContent(document.getText(), diagnosticRules, true);
-            this.parseResults.set(uriString, parseData);
+            const fileData = analyzeDocumentContent(document.getText(), diagnosticRules, true);
+            this.parseResults.set(uriString, fileData);
 
             // Update the workspaceController's parse results if it exists and
             // the document is included in the workspace.
@@ -133,10 +133,10 @@ export class DocumentController extends Controller<lang.FileParseData> implement
                 updateWorkspaceParseResults &&
                 this.workspaceController?.parseResults.has(uriString)
             ) {
-                this.workspaceController.parseResults.set(uriString, Promise.resolve(parseData));
+                this.workspaceController.parseResults.set(uriString, Promise.resolve(fileData));
             }
 
-            return { document, parseData, diagnosticRules };
+            return { document, fileData, diagnosticRules };
         });
 
         if (this.workspaceController === undefined) { return; }
@@ -163,30 +163,31 @@ export class DocumentController extends Controller<lang.FileParseData> implement
         if (referenceBooks === undefined || tokenSource.token.isCancellationRequested) { return; }
 
         // Then run analysis that uses symbols in other files, and update the diagnostics.
-        for (const { document, parseData, diagnosticRules } of parseDataSet) {
+        for (const { document, fileData, diagnosticRules } of parseDataSet) {
             // Run analysis that uses symbols in other files.
-            const diagnostics = analyzeDocumentContent2(parseData, diagnosticRules, referenceBooks);
+            const diagnostics = analyzeDocumentContent2(fileData, diagnosticRules, referenceBooks);
             this.diagnosticCollection.set(document.uri, diagnostics);
         }
     }
 
     /**
-     * Asynchronously update position-sensitive local symbol database.
-     * @param document Text Document
-     * @param position Position
-     * @returns Thenable that resolves to a session container that contains parsed data.
+     * Returns the filtered parse results for the specified document and position.
+     * @param document The text document to filter.
+     * @param position The position in the document to filter.
+     * @returns A map of filtered parse results.
      */
-    private runLocalParseSession(document: vscode.TextDocument, position: vscode.Position) {
-        // Update the database for local variables for the current cursor position.
-        const parseResult = this.filteredParseResults.get(document.uri.toString());
-        if (parseResult?.tree !== undefined) {
-            const localParseData = { refBook: traversePartially(parseResult.tree, position) };
-            this.parseResults.set(lang.ACTIVE_FILE_URI, localParseData);
-            return localParseData;
-        } else {
-            this.parseResults.delete(lang.ACTIVE_FILE_URI);
-            return undefined;
+    public override filteredParseResults(document?: vscode.TextDocument, position?: vscode.Position): ReadonlyMap<string, lang.FileParseData> {
+        if (document !== undefined && position !== undefined) {
+            // Update the database for local variables for the current cursor position.
+            const fileData = this.parseResults.get(document.uri.toString());
+            if (fileData?.tree !== undefined) {
+                const localParseData = { refBook: traversePartially(fileData.tree, position) };
+                this.parseResults.set(lang.ACTIVE_FILE_URI, localParseData);
+            } else {
+                this.parseResults.delete(lang.ACTIVE_FILE_URI);
+            }
         }
+        return this.parseResults;
     }
 
     /**
@@ -201,9 +202,9 @@ export class DocumentController extends Controller<lang.FileParseData> implement
         const refBooks: lang.ReferenceBook[] = [];
         // dictionaryParseSessionMap is set after the constructor is called, so it is safe to use the non-null assertion operator.
         const promises = [
-            ...this.filteredParseResults.values(),
-            ...(this.dictionaryController?.filteredParseResults.values() ?? []),
-            ...(this.workspaceController?.filteredParseResults.values() ?? []),
+            ...this.filteredParseResults().values(),
+            ...(this.dictionaryController?.filteredParseResults().values() ?? []),
+            ...(this.workspaceController?.filteredParseResults().values() ?? []),
         ];
 
         const settledResults = await Promise.allSettled(promises);
@@ -232,26 +233,6 @@ export class DocumentController extends Controller<lang.FileParseData> implement
         return `user-defined ${categoryLabel}`;
     }
 
-    // Required implementation of vscode.CompletionItemProvider, overriding the super class.
-    public override async provideCompletionItems(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken, context: vscode.CompletionContext): Promise<vscode.CompletionList<lang.CompletionItem> | lang.CompletionItem[] | undefined> {
-        if (token.isCancellationRequested) { return; }
-
-        // Update the database for local variables for the current cursor position.
-        this.runLocalParseSession(document, position);
-
-        return super.provideCompletionItems(document, position, token, context);
-    }
-
-    // Required implementation of vscode.HoverProvider, overriding the super class.
-    public override async provideHover(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken): Promise<vscode.Hover | undefined> {
-        if (token.isCancellationRequested) { return; }
-
-        // Update the database for local variables for the current cursor position.
-        this.runLocalParseSession(document, position);
-
-        return super.provideHover(document, position, token);
-    }
-
     // Required implementation of vscode.DefinitionProvider.
     public async provideDefinition(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken): Promise<vscode.Definition | vscode.DefinitionLink[] | undefined> {
         if (token.isCancellationRequested) { return; }
@@ -262,12 +243,9 @@ export class DocumentController extends Controller<lang.FileParseData> implement
         const selectorName = document.getText(range);
         if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(selectorName)) { return; }
 
-        // Update the database for local variables for the current cursor position.
-        this.runLocalParseSession(document, position);
-
         // Seek the identifier.
         const locations: vscode.Location[] = [];
-        for (const [uriString, result] of this.filteredParseResults.entries()) {
+        for (const [uriString, result] of this.filteredParseResults(document, position)) {
             const uri = (uriString === lang.ACTIVE_FILE_URI) ? document.uri : vscode.Uri.parse(uriString);
 
             // Scan all types of symbols in the database of the respective files.
@@ -282,10 +260,9 @@ export class DocumentController extends Controller<lang.FileParseData> implement
     }
 
     // Required implementation of `vscode.DocumentSymbolProvider`.
-    public async provideDocumentSymbols(document: vscode.TextDocument, token: vscode.CancellationToken): Promise<vscode.SymbolInformation[] | vscode.DocumentSymbol[] | undefined> {
-        return (await this.filteredParseResults.get(document.uri.toString()))?.symbols;
+    public provideDocumentSymbols(document: vscode.TextDocument, _token: vscode.CancellationToken): vscode.SymbolInformation[] | vscode.DocumentSymbol[] | undefined {
+        return this.parseResults.get(document.uri.toString())?.symbols;
     }
-
 
     // Required implementation of `vscode.DocumentDropEditProvider`.
     // This function is called when a file is dropped into the editor.
@@ -320,7 +297,7 @@ export class DocumentController extends Controller<lang.FileParseData> implement
         if (AST_URI === uri.with({ query: '', fragment: '' }).toString()) {
             const docUri = vscode.Uri.parse(uri.query);
             const editor = vscode.window.visibleTextEditors.find(editor => editor.document.uri.toString() === docUri.toString());
-            if (editor) {
+            if (editor !== undefined ) {
                 try {
                     const tree = parse(editor.document.getText());
                     // const content = JSON.stringify(tree, null, 2);

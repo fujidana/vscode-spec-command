@@ -188,16 +188,16 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
 
                 // If the user selects a template for a new dictionary,collect
                 // symbols from the appropriate source.
-                let parseResults: Map<string, lang.ParseResult>;
+                let results: Map<string, lang.ParseResult>;
                 if (selectedItem.template === 'documents' && this.documentController) {
-                    parseResults = this.documentController.parseResults;
+                    results = this.documentController.parseResults;
                 } else if (selectedItem.template === 'workspaceFiles' && this.workspaceController) {
-                    parseResults = this.workspaceController.parseResults;
+                    results = this.workspaceController.parseResults;
                 } else {
-                    parseResults = new Map();
+                    results = new Map();
                 }
 
-                for (const [uriString, result] of parseResults.entries()) {
+                for (const [uriString, result] of results.entries()) {
                     // Local variables are not exported.
                     if (uriString === lang.ACTIVE_FILE_URI) { continue; }
 
@@ -427,6 +427,10 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
         context.globalState.setKeysForSync(['dictionaries']);
     }
 
+    public override filteredParseResults(_document?: vscode.TextDocument, _position?: vscode.Position): ReadonlyMap<string, Promise<lang.DictionaryParseData>> {
+        return this.parseResults;
+    }
+
     // Override the method to provide a short label for completion items in the
     // dictionary.
     protected override getCompletionItemLabelDescription(uriString: string): string | undefined {
@@ -551,15 +555,14 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
      * Loads the built-in dictionary bundled with the extension.
      */
     private loadBuiltinDictionary(extensionUri: vscode.Uri) {
-        const promise = Promise.resolve().then(() => {
-            return vscode.workspace.fs.readFile(vscode.Uri.joinPath(extensionUri, 'syntaxes', 'spec-command.scdict.json'));
-        }).then(uint8array => {
+        const dictUri = vscode.Uri.joinPath(extensionUri, 'syntaxes', 'spec-command.scdict.json');
+        const thenable = vscode.workspace.fs.readFile(dictUri).then(uint8array => {
             return vscode.workspace.decode(uint8array, { encoding: 'utf-8' });
         }).then(text => {
             const dict = JSON.parse(text) as lang.CategorizedDictionary;
             return lang.convertFromCategorizedDictionary(dict);
         });
-        this.parseResults.set(BUILTIN_DICT_URI, promise);
+        this.parseResults.set(BUILTIN_DICT_URI, Promise.resolve(thenable));
     }
 
     /**
@@ -596,12 +599,12 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
                 }
             }
 
-            const dictionaries = memento.get<unknown[]>('dictionaries', []);
+            const dictionaries = memento.get<lang.CategorizedDictionary[]>('dictionaries', []);
             for (const dict of dictionaries) {
                 if (dict && typeof dict === 'object' && 'kind' in dict && dict.kind === 'spec-command.dictionary' && 'identifier' in dict && typeof dict.identifier === 'string') {
                     if (dictionariesInclude.length === 0 || dictionariesInclude.includes(dict.identifier)) {
                         const uriString = baseUriString + '/' + dict.identifier;
-                        const dictData = lang.convertFromCategorizedDictionary(dict as lang.CategorizedDictionary);
+                        const dictData = lang.convertFromCategorizedDictionary(dict);
                         this.parseResults.set(uriString, Promise.resolve(dictData));
                     }
                 }
@@ -718,4 +721,3 @@ export class DictionaryController extends Controller<Promise<lang.DictionaryPars
         return mdText;
     }
 }
-

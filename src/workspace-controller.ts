@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as lang from './language';
 import { Controller } from './controller';
-import { analyzeDocumentContent } from './document-controller';
+import { DocumentController, analyzeDocumentContent } from './document-controller';
 
 /**
  * A controller subclass that handles files in workspaces.
@@ -11,25 +11,12 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
 
     private readonly tokenSources = new Map<string, vscode.CancellationTokenSource>();
 
-    public dictionaryController: Controller<lang.ParseResult> | undefined;
-    public documentController: Controller<lang.ParseResult> | undefined;
+    // public dictionaryController: Controller<lang.ParseResult> | undefined;
+    public documentController: DocumentController | undefined;
 
     private _coreParseReady: Promise<void> | undefined;
     public get coreParseReady(): Promise<void> | undefined {
         return this._coreParseReady;
-    }
-
-    /** Returns the parse results for files in the workspace foleers but not open.  */
-    public get filteredParseResults(): ReadonlyMap<string, Promise<lang.FileParseData | undefined>> {
-        if (this.documentController) {
-            const newParseResults = new Map(this._parseResults);
-            for (const uriString of this.documentController.filteredParseResults.keys()) {
-                newParseResults.delete(uriString);
-            }
-            return newParseResults;
-        } else {
-            return this._parseResults;
-        }
     }
 
     constructor(context: vscode.ExtensionContext) {
@@ -132,6 +119,19 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
         this.parseAllFiles();
     }
 
+    /** Returns the parse results for files in the workspace foleers but not open.  */
+    public override filteredParseResults(_document?: vscode.TextDocument, _position?: vscode.Position): ReadonlyMap<string, Promise<lang.FileParseData | undefined>> {
+        if (this.documentController) {
+            const newResults = new Map(this.parseResults);
+            for (const uriString of this.documentController.parseResults.keys()) {
+                newResults.delete(uriString);
+            }
+            return newResults;
+        } else {
+            return this.parseResults;
+        }
+    }
+
     // Override the method in the base class to provide custom descriptions for completion items.
     // For symbols defined in a file in the workspace, it returns the relative path.
     protected override getCompletionItemLabelDescription(uriString: string): string | undefined {
@@ -191,7 +191,7 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
      */
     private reflectFileOperations(oldUriStrings: Iterable<string> | undefined, newUriStrings: Iterable<string> | undefined) {
         // Clear data for old URIs.
-        if (oldUriStrings) {
+        if (oldUriStrings !== undefined) {
             for (const oldUriString of oldUriStrings) {
                 this.parseResults.delete(oldUriString);
                 // this.diagnosticCollection.delete(vscode.Uri.parse(oldUriString));
@@ -201,7 +201,7 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
         // Parse files and store reference information for new URIs.
         // Do nothing for opened document files because they are handled by
         // `onDidOpenTextDocument` and `onDidCloseTextDocument` events.
-        if (newUriStrings) {
+        if (newUriStrings !== undefined) {
             this.parseMultipleFiles(newUriStrings);
         }
     }
@@ -240,18 +240,18 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
             // Parse the file content and store the result in the database.
             // If the file is already opened in the editor, use the parse 
             // result from the document controller.
-            let result: Promise<lang.FileParseData | undefined>;
-            if (documentResults !== undefined && documentResults.has(uriString)) {
-                result = Promise.resolve(documentResults.get(uriString));
+            let fileData: lang.FileParseData | undefined;
+            if ((fileData = documentResults?.get(uriString)) !== undefined) {
+                this.parseResults.set(uriString, Promise.resolve(fileData));
             } else {
                 const tokenSource = new vscode.CancellationTokenSource();
                 this.tokenSources.set(uriString, tokenSource);
-                result = analyzeContentOfUri(uri, undefined, tokenSource.token).finally(() => {
+                const result = analyzeContentOfUri(uri, undefined, tokenSource.token).finally(() => {
                     tokenSource.dispose();
                     this.tokenSources.delete(uriString);
                 });
+                this.parseResults.set(uriString, result);
             }
-            this.parseResults.set(uriString, result);
         }
     }
 }
@@ -306,4 +306,3 @@ async function analyzeContentOfUri(uri: vscode.Uri, diagnosticRules: lang.Diagno
 
     return analyzeDocumentContent(content, diagnosticRules, false);
 }
-

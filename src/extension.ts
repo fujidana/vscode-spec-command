@@ -15,7 +15,6 @@ export function activate(context: vscode.ExtensionContext): void {
     documentController.dictionaryController = dictionaryController;
     documentController.workspaceController = workspaceController;
 
-    workspaceController.dictionaryController = dictionaryController;
     workspaceController.documentController = documentController;
 }
 

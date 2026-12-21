@@ -35,7 +35,7 @@ export interface DictionaryParseData extends ParseData {
     description?: string;
 }
 
-export type ParseResult<T extends ParseData = ParseData> = Promise<T | undefined> | T | undefined;
+export type ParseResult<T extends ParseData = ParseData> = Promise<T | undefined> | T;
 
 /**
  * Map object consisting of pairs of a unique identifier and a reference item.
@@ -208,20 +208,20 @@ export type DiagnosticRules = typeof defaultDiagnosticRules;
 
 /**
  * Convert a `Map` object the extension internally uses to a plain object that can be exported after `JSON.stringify()`.
- * @param parseResult Object containing a Map object and some other properties.
+ * @param dictData Object containing a Map object and some other properties.
  * @param categoryFilter Categories to be converted. Only listed categories will be included in the output object. If not specified, all categories will be included.
  * @returns Stringifiable object that has `categories` proprty. To access an entry of the dictionary (a leaf of the object tree), do like the following: `obj.categories.function.sock_par`.
  */
-export function convertToCategorizedDictionary(parseResult: DictionaryParseData, categoryFilter: readonly ReferenceCategory[] = referenceCategoryNames): CategorizedDictionary {
+export function convertToCategorizedDictionary(dictData: DictionaryParseData, categoryFilter: readonly ReferenceCategory[] = referenceCategoryNames): CategorizedDictionary {
     const categories: CategorizedDictionary['categories'] = {};
     for (const categoryName of categoryFilter) {
         categories[categoryName] = {};
     }
 
-    for (const [identifier, entry] of parseResult.refBook.entries()) {
+    for (const [identifier, entry] of dictData.refBook.entries()) {
         if (categoryFilter.includes(entry.category)) {
             const dictionaryCategory = categories[entry.category];
-            if (dictionaryCategory) {
+            if (dictionaryCategory !== undefined) {
                 // Copy a new object with "category" property removed. 
                 dictionaryCategory[identifier] = (({ category, ...rest }) => rest)(entry);
             }
@@ -229,12 +229,12 @@ export function convertToCategorizedDictionary(parseResult: DictionaryParseData,
     }
 
     return {
-        $schema: parseResult.$schema,
+        $schema: dictData.$schema,
         kind: 'spec-command.dictionary',
-        identifier: parseResult.identifier,
-        scope: parseResult.scope,
-        name: parseResult.name,
-        description: parseResult.description,
+        identifier: dictData.identifier,
+        scope: dictData.scope,
+        name: dictData.name,
+        description: dictData.description,
         categories: categories
     } satisfies CategorizedDictionary;
 }
