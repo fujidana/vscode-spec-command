@@ -223,7 +223,7 @@ export class DocumentController extends Controller<lang.FileParseData> implement
                 if (token !== undefined && token.isCancellationRequested) { return undefined; }
             }
         }
-        return refBooks;
+        return refBookMap;
     }
 
     // Override the method in the base class to provide custom descriptions for completion items.
