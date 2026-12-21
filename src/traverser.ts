@@ -290,7 +290,7 @@ export function traversePartially(program: tree.Program, position: vscode.Positi
     return refBook;
 }
 
-export function traverseForFurtherDiagnostics(program: tree.Program, referenceBooks: Iterable<lang.ReferenceBook>) {
+export function traverseForFurtherDiagnostics(program: tree.Program, referenceBooks: readonly lang.ReferenceBook[]) {
     const diagnostics: vscode.Diagnostic[] = [];
     const blockStack: tree.BlockStatement[] = [];
     // type RefBookKey = 'variable' | 'array' | 'constant';

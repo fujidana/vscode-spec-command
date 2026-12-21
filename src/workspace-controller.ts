@@ -7,7 +7,8 @@ import { DocumentController, analyzeDocumentContent } from './document-controlle
  * A controller subclass that handles files in workspaces.
  */
 export class WorkspaceController extends Controller<Promise<lang.FileParseData | undefined>> implements
-    vscode.WorkspaceSymbolProvider {
+    vscode.WorkspaceSymbolProvider,
+    vscode.Disposable {
 
     private readonly tokenSources = new Map<string, vscode.CancellationTokenSource>();
 
@@ -113,6 +114,9 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
 
             // Register providers.
             vscode.languages.registerWorkspaceSymbolProvider(this),
+
+            // Register other disposable objects to be disposed when the extension is deactivated.
+            this,
         );
 
         // Asynchronously parse all files in the workspace folders.
@@ -185,11 +189,23 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
     }
 
     /**
+     * Required implementation of `vscode.Disposable`.
+     * This method is called when the extension is deactivated.
+     */
+    public dispose(): void {
+        for (const tokenSource of this.tokenSources.values()) {
+            tokenSource.cancel();
+            tokenSource.dispose();
+        }
+        this.tokenSources.clear();
+    }
+
+    /**
      * Update the database.
      * @param oldUriStrings An iterable collection of file URIs of which metadata will be removed.
      * @param newUriStrings An iterable collection of file URIs of which metadata will be created. The file should be filtered beforehand.
      */
-    private reflectFileOperations(oldUriStrings: Iterable<string> | undefined, newUriStrings: Iterable<string> | undefined) {
+    private reflectFileOperations(oldUriStrings: readonly string[] | undefined, newUriStrings: readonly string[] | undefined) {
         // Clear data for old URIs.
         if (oldUriStrings !== undefined) {
             for (const oldUriString of oldUriStrings) {
@@ -219,15 +235,23 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
         this.parseResults.clear();
 
         // Parse files in workspace folders.
-        this.parseMultipleFiles(workspaceFiles);
+        this.parseMultipleFiles([...workspaceFiles]);
         resolveCoreParseReady();
     }
 
     /**
      * Subroutine to parse the contents of multiple files specified by URIs.
      */
-    private parseMultipleFiles(uriStrings: Iterable<string>) {
+    private parseMultipleFiles(uriStrings: readonly string[]) {
         const documentResults = this.documentController?.parseResults;
+
+        async function parseContentOfUri(uri: vscode.Uri, token: vscode.CancellationToken) {
+            const uint8Array = await vscode.workspace.fs.readFile(uri);
+            if (token.isCancellationRequested) { return undefined; }
+            const content = await vscode.workspace.decode(uint8Array, { uri });
+            if (token.isCancellationRequested) { return undefined; }
+            return analyzeDocumentContent(content, undefined, false);
+        }
 
         // Run workspace-independent analysis (IOW, analysis that does not use symbols defined in other files).
         for (const uriString of uriStrings) {
@@ -235,7 +259,12 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
             // const diagnose = vscode.workspace.getConfiguration('spec-command.workspace', uri).get<boolean>('diagnoseProblems', false);
             // const diagnosticRules = diagnose ? vscode.workspace.getConfiguration('spec-command.problems', uri).get('rules', lang.defaultDiagnosticRules) : undefined;
             // If the previous session for a file is still runnning, cancel it.
-            this.tokenSources.get(uriString)?.cancel();
+            const oldTokenSource = this.tokenSources.get(uriString);
+            if (oldTokenSource !== undefined) {
+                oldTokenSource.cancel();
+                oldTokenSource.dispose();
+                this.tokenSources.delete(uriString);
+            }
 
             // Parse the file content and store the result in the database.
             // If the file is already opened in the editor, use the parse 
@@ -244,11 +273,19 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
             if ((fileData = documentResults?.get(uriString)) !== undefined) {
                 this.parseResults.set(uriString, Promise.resolve(fileData));
             } else {
-                const tokenSource = new vscode.CancellationTokenSource();
-                this.tokenSources.set(uriString, tokenSource);
-                const result = analyzeContentOfUri(uri, undefined, tokenSource.token).finally(() => {
-                    tokenSource.dispose();
-                    this.tokenSources.delete(uriString);
+                const newTokenSource = new vscode.CancellationTokenSource();
+                this.tokenSources.set(uriString, newTokenSource);
+
+                const result = parseContentOfUri(uri, newTokenSource.token).catch(error => {
+                    if (!newTokenSource.token.isCancellationRequested) {
+                        console.error(`Error parsing file ${uri}:`, error);
+                    }
+                    return undefined;
+                }).finally(() => {
+                    if (this.tokenSources.get(uriString) === newTokenSource) {
+                        this.tokenSources.delete(uriString);
+                    }
+                    newTokenSource.dispose();
                 });
                 this.parseResults.set(uriString, result);
             }
@@ -296,13 +333,4 @@ async function filesInWorkspaceFolders(): Promise<Set<string>> {
         }
     }
     return uriStrings;
-}
-
-async function analyzeContentOfUri(uri: vscode.Uri, diagnosticRules: lang.DiagnosticRules | undefined, token: vscode.CancellationToken): Promise<lang.FileParseData | undefined> {
-    const uint8Array = await vscode.workspace.fs.readFile(uri);
-    if (token.isCancellationRequested) { return undefined; }
-    const content = await vscode.workspace.decode(uint8Array, { uri });
-    if (token.isCancellationRequested) { return undefined; }
-
-    return analyzeDocumentContent(content, diagnosticRules, false);
 }
