@@ -32,7 +32,7 @@ export class DocumentController extends Controller<lang.FileParseData> implement
         const inspectSyntaxTreeCallback = () => {
             const editor = vscode.window.activeTextEditor;
             if (editor && vscode.languages.match(lang.SELECTOR, editor.document)) {
-                const uri = vscode.Uri.parse(AST_URI).with({
+                const uri = vscode.Uri.parse(AST_URI, true).with({
                     query: editor.document.uri.toString(),
                     fragment: editor.document.version.toString(),
                 });
@@ -232,7 +232,7 @@ export class DocumentController extends Controller<lang.FileParseData> implement
         if (uriString === lang.ACTIVE_FILE_URI) {
             return 'local';
         } else {
-            return vscode.workspace.asRelativePath(vscode.Uri.parse(uriString));
+            return vscode.workspace.asRelativePath(vscode.Uri.parse(uriString, true));
         }
     }
 
@@ -281,7 +281,7 @@ export class DocumentController extends Controller<lang.FileParseData> implement
             return new vscode.DocumentDropEdit(uriList.value.split('\r\n').map(
                 uriString => {
                     // Append prefix for relative path, if specified in the configuration.
-                    const path = vscode.Uri.parse(uriString).path;
+                    const path = vscode.Uri.parse(uriString, true).path;
                     let path2: string;
                     if (workspaceFolder && ((path2 = vscode.workspace.asRelativePath(path, false)) !== path)) {
                         // path2 = vscode.workspace.getConfiguration('spec-command.terminal', workspaceFolder).get<string>('filePathPrefix', '') + path2;
@@ -300,7 +300,7 @@ export class DocumentController extends Controller<lang.FileParseData> implement
 
         // Responds to the `"spec-command.inspectSyntaxTree"` command and shows the syntax tree of the selected document in JSON format.
         if (AST_URI === uri.with({ query: '', fragment: '' }).toString()) {
-            const docUri = vscode.Uri.parse(uri.query);
+            const docUri = vscode.Uri.parse(uri.query, true);
             const editor = vscode.window.visibleTextEditors.find(editor => editor.document.uri.toString() === docUri.toString());
             if (editor !== undefined) {
                 try {

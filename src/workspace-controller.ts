@@ -142,7 +142,7 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
         if (uriString === lang.ACTIVE_FILE_URI) {
             return 'local';
         } else {
-            return vscode.workspace.asRelativePath(vscode.Uri.parse(uriString));
+            return vscode.workspace.asRelativePath(vscode.Uri.parse(uriString, true));
         }
     }
 
@@ -168,7 +168,7 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
             // Skip storage for local variables.
             if (uriString === lang.ACTIVE_FILE_URI) { continue; }
 
-            const uri = vscode.Uri.parse(uriString);
+            const uri = vscode.Uri.parse(uriString, true);
             const refBook = (await result)?.refBook;
             if (token.isCancellationRequested) { return; }
 
@@ -210,7 +210,7 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
         if (oldUriStrings !== undefined) {
             for (const oldUriString of oldUriStrings) {
                 this.parseResults.delete(oldUriString);
-                // this.diagnosticCollection.delete(vscode.Uri.parse(oldUriString));
+                // this.diagnosticCollection.delete(vscode.Uri.parse(oldUriString, true));
             }
         }
 
@@ -255,7 +255,7 @@ export class WorkspaceController extends Controller<Promise<lang.FileParseData |
 
         // Run workspace-independent analysis (IOW, analysis that does not use symbols defined in other files).
         for (const uriString of uriStrings) {
-            const uri = vscode.Uri.parse(uriString);
+            const uri = vscode.Uri.parse(uriString, true);
             // const diagnose = vscode.workspace.getConfiguration('spec-command.workspace', uri).get<boolean>('diagnoseProblems', false);
             // const diagnosticRules = diagnose ? vscode.workspace.getConfiguration('spec-command.problems', uri).get('rules', lang.defaultDiagnosticRules) : undefined;
             // If the previous session for a file is still runnning, cancel it.
