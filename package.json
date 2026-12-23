@@ -3,7 +3,7 @@
 	"name": "spec-command",
 	"displayName": "spec command",
 	"description": "spec command files (macro files) support for VS Code",
-	"version": "2.3.0",
+	"version": "2.3.1",
 	"engines": {
 		"vscode": "^1.140.0"
 	},
