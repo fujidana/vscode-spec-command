@@ -6,6 +6,13 @@ All notable changes to the `fujidana.spec-command` VS Code extension will be doc
 
 ## [Unreleased]
 
+## [2.3.1] -- 2026-12-23
+
+### Fixed
+
+- Fix an issue where Go to Definition failed for symbols defined within the workspace. Regression introduced in v2.3.0. PR [#70](https://github.com/fujidana/vscode-spec-command/issues/70).
+- Fix minor issues in cancellation of parsing. PR [#69](https://github.com/fujidana/vscode-spec-command/issues/69).
+
 ## [2.3.0] -- 2026-12-15
 
 ### Added
@@ -534,7 +541,8 @@ All notable changes to the `fujidana.spec-command` VS Code extension will be doc
   - syntax highlighting
   - code snippets
 
-[Unreleased]: https://github.com/fujidana/vscode-spec-command/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/fujidana/vscode-spec-command/compare/v2.3.1...HEAD
+[2.3.1]: https://github.com/fujidana/vscode-spec-command/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/fujidana/vscode-spec-command/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/fujidana/vscode-spec-command/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/fujidana/vscode-spec-command/compare/v2.1.1...v2.2.0
