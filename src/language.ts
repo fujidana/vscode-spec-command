@@ -23,8 +23,15 @@ export interface ParseData {
 
 export interface FileParseData extends ParseData {
     tree?: tree.Program;
+    references?: Map<string, Occurrence[]>;
     symbols?: vscode.DocumentSymbol[];
     diagnostics?: vscode.Diagnostic[];
+}
+
+export interface Occurrence {
+    range: vscode.Range;
+    declaration: boolean;
+    binding?: symbol; // Unique to a local declaration; undefined for globals.
 }
 
 export interface DictionaryParseData extends ParseData {
