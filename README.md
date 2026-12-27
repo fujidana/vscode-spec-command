@@ -28,6 +28,7 @@ For bug reports and feature requests regarding this extension, please open an is
 
 * __Diagnostics__ - syntax check
 * __Syntax highlighting__
+  * Semantic highlighting distinguishes functions, macros, parameters and variables in themes that support it. Constants use the `readonly` modifier.
 * __Code completion and hinting__
   * __Hovers__
   * __Code completion proposals__
