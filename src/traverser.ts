@@ -290,6 +290,74 @@ export function traversePartially(program: tree.Program, position: vscode.Positi
     return refBook;
 }
 
+export const semanticTokensLegend = new vscode.SemanticTokensLegend(
+    ['variable', 'parameter', 'function', 'macro'], ['declaration', 'readonly']
+);
+
+export function buildSemanticTokens(program: tree.Program, referenceBooks: readonly lang.ReferenceBook[]) {
+    type Kind = lang.ReferenceCategory | 'parameter';
+    const tokens = new vscode.SemanticTokensBuilder(semanticTokensLegend);
+    const scopes: Map<string, Kind>[] = [new Map()];
+    const declarations = new Map<tree.Identifier, Kind>();
+
+    function declare(id: tree.Identifier, kind: Kind) {
+        if (id.params) { return; } // A macro expansion determines the actual name.
+        scopes[0].set(id.name, kind);
+        declarations.set(id, kind);
+    }
+
+    function lookup(name: string) {
+        for (const scope of scopes) {
+            const kind = scope.get(name);
+            if (kind) { return kind; }
+        }
+        for (const book of referenceBooks) {
+            const item = book.get(name);
+            if (item) { return item.category; }
+        }
+    }
+
+    function emit(node: tree.Identifier | tree.MacroParameter, kind: Kind | undefined, declaration = false) {
+        if (!node.loc || !kind || node.loc.start.line !== node.loc.end.line) { return; }
+        const type = kind === 'constant' || kind === 'array' ? 'variable' : kind;
+        if (!semanticTokensLegend.tokenTypes.includes(type)) { return; }
+        const modifiers = declaration ? ['declaration'] : [];
+        if (kind === 'constant') { modifiers.push('readonly'); }
+        tokens.push(lang.convertRange(node.loc), type, modifiers);
+    }
+
+    estraverse.traverse(program, {
+        // Data array dimensions may themselves reference variables or constants.
+        keys: { ...VISITOR_KEYS, VariableDeclarator: ['id', 'sizes', 'init'] },
+        enter: (node: tree.Node) => {
+            if (node.type === 'FunctionDeclaration') {
+                declare(node.id, node.params ? 'function' : 'macro');
+                scopes.unshift(new Map());
+                for (const param of node.params ?? []) { declare(param, 'parameter'); }
+            } else if (node.type === 'BlockStatement') {
+                scopes.unshift(new Map());
+            } else if (node.type === 'VariableDeclaration') {
+                // The parser also uses this node for 'unglobal', which declares nothing.
+                if (!node.dataarray && node.kind !== 'local' && node.kind !== 'global' && node.kind !== 'const') { return; }
+                const kind = node.dataarray ? 'array' : node.kind === 'const' ? 'constant' : 'variable';
+                for (const { id } of node.declarations) {
+                    if (id.type === 'Identifier') { declare(id, kind); }
+                }
+            } else if (node.type === 'MacroParameter') {
+                emit(node, 'parameter');
+            } else if (node.type === 'Identifier' && !node.params) {
+                // Interpolated names are visited through their MacroParameter children.
+                const declared = declarations.get(node);
+                emit(node, declared ?? lookup(node.name), declared !== undefined);
+            }
+        },
+        leave: (node: tree.Node) => {
+            if (node.type === 'BlockStatement' || node.type === 'FunctionDeclaration') { scopes.shift(); }
+        },
+    });
+    return tokens.build();
+}
+
 export function traverseForFurtherDiagnostics(program: tree.Program, referenceBooks: readonly lang.ReferenceBook[]) {
     const diagnostics: vscode.Diagnostic[] = [];
     const blockStack: tree.BlockStatement[] = [];
