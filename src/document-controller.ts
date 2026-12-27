@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as lang from './language';
 import { Controller } from './controller';
 import { SyntaxError, parse } from './parser';
-import { traversePartially, traverseWholly, traverseForFurtherDiagnostics } from './traverser';
+import { collectReferences, traversePartially, traverseWholly, traverseForFurtherDiagnostics } from './traverser';
 import { DictionaryController } from './dictionary-controller';
 import { WorkspaceController } from './workspace-controller';
 import type * as tree from './tree';
@@ -14,6 +14,7 @@ const AST_URI = 'spec-command://file/ast.json';
  */
 export class DocumentController extends Controller<lang.FileParseData> implements
     vscode.DefinitionProvider,
+    vscode.ReferenceProvider,
     vscode.DocumentSymbolProvider,
     vscode.DocumentDropEditProvider,
     vscode.TextDocumentContentProvider,
@@ -93,6 +94,7 @@ export class DocumentController extends Controller<lang.FileParseData> implement
 
             // Register providers.
             vscode.languages.registerDefinitionProvider(lang.SELECTOR, this),
+            vscode.languages.registerReferenceProvider(lang.SELECTOR, this),
             vscode.languages.registerDocumentSymbolProvider(lang.SELECTOR, this),
             vscode.languages.registerDocumentDropEditProvider(lang.SELECTOR, this),
             vscode.workspace.registerTextDocumentContentProvider('spec-command', this),
@@ -264,6 +266,49 @@ export class DocumentController extends Controller<lang.FileParseData> implement
         return locations;
     }
 
+    // Required implementation of vscode.ReferenceProvider.
+    public async provideReferences(document: vscode.TextDocument, position: vscode.Position, context: vscode.ReferenceContext, token: vscode.CancellationToken): Promise<vscode.Location[] | undefined> {
+        const range = document.getWordRangeAtPosition(position);
+        if (!range || token.isCancellationRequested) { return undefined; }
+
+        const name = document.getText(range);
+        const current = this.parseResults.get(document.uri.toString())?.references?.get(name);
+        if (!current) { return undefined; }
+        const target = current.find(item => item.range.contains(position));
+        if (!target) { return undefined; }
+
+        const locations: vscode.Location[] = [];
+        const collect = (uri: vscode.Uri, occurrences: lang.Occurrence[]) => {
+            for (const item of occurrences) {
+                if (item.binding === target.binding && (context.includeDeclaration || !item.declaration)) {
+                    locations.push(new vscode.Location(uri, item.range));
+                }
+            }
+        };
+
+        // A local binding cannot occur outside this document.
+        if (target.binding !== undefined) {
+            collect(document.uri, current);
+            return locations;
+        }
+
+        await this.workspaceController?.coreParseReady;
+        if (token.isCancellationRequested) { return undefined; }
+        for (const [uriString, data] of this.parseResults) {
+            const occurrences = data.references?.get(name);
+            if (occurrences) { collect(vscode.Uri.parse(uriString, true), occurrences); }
+        }
+        // The workspace controller excludes files already handled by open editors.
+        if (this.workspaceController) {
+            for (const [uriString, result] of this.workspaceController.filteredParseResults()) {
+                const occurrences = (await result)?.references?.get(name);
+                if (token.isCancellationRequested) { return undefined; }
+                if (occurrences) { collect(vscode.Uri.parse(uriString, true), occurrences); }
+            }
+        }
+        return locations;
+    }
+
     // Required implementation of `vscode.DocumentSymbolProvider`.
     public provideDocumentSymbols(document: vscode.TextDocument, _token: vscode.CancellationToken): vscode.SymbolInformation[] | vscode.DocumentSymbol[] | undefined {
         return this.parseResults.get(document.uri.toString())?.symbols;
@@ -352,6 +397,7 @@ export function analyzeDocumentContent(content: string, diagnosticRules: lang.Di
     }
 
     const [refBook, symbols, traverserDiagnostics] = traverseWholly(tree, diagnosticRules);
+    const references = collectReferences(tree);
 
     if (diagnosticRules) {
         const parserDiagnostics = tree.problems.map(problem => new vscode.Diagnostic(lang.convertRange(problem.loc), problem.message, problem.severity));
@@ -359,9 +405,9 @@ export function analyzeDocumentContent(content: string, diagnosticRules: lang.Di
     }
 
     if (isInEditor) {
-        return { refBook, tree, symbols, diagnostics };
+        return { refBook, references, tree, symbols, diagnostics };
     } else {
-        return { refBook, diagnostics };
+        return { refBook, references, diagnostics };
     }
 }
 

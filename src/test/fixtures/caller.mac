@@ -1,0 +1,2 @@
+scan_point(2)
+{ local scan_point; print scan_point }

@@ -37,6 +37,7 @@ For bug reports and feature requests regarding this extension, please open an is
   * __Symbol navigation in a document__ - available at _Go to Symbol in Editor_ (Ctrl+Shift+O) menubar item and the navigation bar at the top the editor pane (aka breadcrumbs)
   * __Symbol navigation in workspaces__ - available at _Go to Symbol in Workspace_ (Ctrl+T) menubar item
   * __Show definitions of a symbol__ - jump to where the symbol is defined, available at _Go to Definition_ (F12) and _Peek Definition_ (Alt+F12) in right-click menu
+  * __Find references to a symbol__ - use _Go to References_ (Shift+F12) to find uses in open documents and workspace files
 * __Commands__ - Several commands explained [below](#user-defined-dictionaries) can be invoked from the command pallate (Ctrl+Shit+P).
 
 This extension treats user-defined symbols declared at the top level (i.e., not in a code block, curly brackets) as global and those in code blocks as local.

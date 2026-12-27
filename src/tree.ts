@@ -235,14 +235,14 @@ export interface BaseVariableDeclaration extends BaseStatement, BaseDeclaration 
     type: 'VariableDeclaration';
     dataarray: boolean;
     declarations: BaseVariableDeclarator[];
-    kind?: 'global' | 'local' | 'const' | 'shared' | 'extern' | undefined;
+    kind?: 'global' | 'local' | 'unglobal' | 'const' | 'shared' | 'extern' | undefined;
     datatype?: DataArrayUnit | null | undefined;
 }
 
 /** Node for variable declaration. */
 export interface VariableDeclaration extends BaseVariableDeclaration {
     dataarray: false;
-    kind: 'global' | 'local' | 'const';
+    kind: 'global' | 'local' | 'unglobal' | 'const';
     declarations: VariableDeclarator[];
     datatype: never;
 }

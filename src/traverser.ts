@@ -123,7 +123,7 @@ export function traverseWholly(program: tree.Program, diagnosticRules: lang.Diag
                         }
                     }
 
-                } else if (node.type === 'VariableDeclaration') {
+                } else if (node.type === 'VariableDeclaration' && node.kind !== 'unglobal') {
                     // Register a document symbol.
                     for (const declarator of node.declarations) {
                         if (declarator.id.type === 'Identifier' && declarator.id.loc) {
@@ -207,6 +207,79 @@ export function traverseWholly(program: tree.Program, diagnosticRules: lang.Diag
     return [refBook, symbols, diagnostics];
 }
 
+// Macro functions have implicit arguments, plus extra variables for macro hardware (see mac_hdw).
+function implicitVariables(functionName: string): string[] {
+    const names = Array.from({ length: 16 }, (_, index) => `arg${index}`);
+    const hardware = functionName.match(/^([a-zA-Z_][a-zA-Z0-9_]*)_(config|cmd|par)$/);
+    if (hardware) {
+        names.push(`${hardware[1]}_ADDR`, `${hardware[1]}_CONPAR`);
+    }
+    return names;
+}
+
+/** Keep identifier ranges, not the entire syntax tree, for unopened files. */
+export function collectReferences(program: tree.Program): Map<string, lang.Occurrence[]> {
+    const references = new Map<string, lang.Occurrence[]>();
+    const scopes: Map<string, symbol>[] = [];
+
+    function record(id: tree.Identifier, declaration: boolean) {
+        if (!id.loc || id.params) { return; } // e.g. motor$1 is only known at runtime.
+
+        // Top-level symbols are shared by name. Inside a block, a declaration
+        // shadows the outer binding from that point until the end of the block.
+        const name = id.name;
+        if (declaration && scopes.length) {
+            scopes[0].set(name, Symbol(name));
+        }
+        const binding = scopes.find(scope => scope.has(name))?.get(name);
+        const occurrences = references.get(name) ?? [];
+        occurrences.push({ range: lang.convertRange(id.loc), declaration, binding });
+        references.set(name, occurrences);
+    }
+
+    estraverse.traverse(program, {
+        enter: (node: tree.Node, parent: tree.Node | null) => {
+            if (node.type === 'FunctionDeclaration') {
+                record(node.id, true);
+                scopes.unshift(new Map());
+                if (node.params) {
+                    for (const name of ['argc', 'argv', ...implicitVariables(node.id.name)]) {
+                        scopes[0].set(name, Symbol(name));
+                    }
+                    for (const param of node.params) {
+                        record(param, true);
+                    }
+                }
+            } else if (node.type === 'BlockStatement') {
+                scopes.unshift(new Map());
+            } else if (node.type === 'VariableDeclarator' && parent?.type === 'VariableDeclaration' && node.id.type === 'Identifier') {
+                record(node.id, parent.kind !== 'unglobal');
+            } else if (node.type === 'UnclassifiedExpression' && (node.raw === 'ifd' || node.raw === 'ifp')) {
+                // The grammar handles these two standard macros as conditions.
+                record({ type: 'Identifier', name: node.raw, loc: node.loc }, false);
+            } else if (node.type === 'Identifier') {
+                // Declaration identifiers were recorded above, but initializers are uses.
+                if (parent?.type === 'FunctionDeclaration' || (parent?.type === 'VariableDeclarator' && parent.id === node)) {
+                    return;
+                }
+                record(node, false);
+            }
+        },
+        leave: (node: tree.Node) => {
+            if (node.type === 'BlockStatement' || node.type === 'FunctionDeclaration') {
+                scopes.shift();
+            }
+        },
+        keys: {
+            ...VISITOR_KEYS,
+            VariableDeclarator: ['id', 'sizes', 'init'],
+            // Peggy stores conditional branches under left/right, unlike ESTree.
+            ConditionalExpression: ['test', 'left', 'right'],
+        },
+    });
+    return references;
+}
+
 export function traversePartially(program: tree.Program, position: vscode.Position): lang.ReferenceBook {
     // Create variables to store data.
     const refBook: lang.ReferenceBook = new Map();
@@ -260,7 +333,7 @@ export function traversePartially(program: tree.Program, position: vscode.Positi
                         // register the id as a traditional macro if parameter is null.
                         refBook.set(node.id.name, makeReferenceItem(node, node.id.name, 'macro'));
                     }
-                } else if (node.type === 'VariableDeclaration') {
+                } else if (node.type === 'VariableDeclaration' && node.kind !== 'unglobal') {
                     for (const declarator of node.declarations) {
                         if (declarator.id.type === 'Identifier') {
                             const signature =
@@ -310,17 +383,8 @@ export function traverseForFurtherDiagnostics(program: tree.Program, referenceBo
                     parent.params.forEach(param => {
                         refBook.set(param.name, { signature: param.name, category: 'variable' });
                     });
-                    // Register `arg0`, `arg1`, ..., `arg15`. 
-                    // The author do not know the upper limit. Currently `arg16` and is not defined.
-                    for (let index = 0; index < 16; index++) {
-                        refBook.set(`arg${index}`, { signature: `arg${index}`, category: 'variable' });
-                    }
-                    // Register `prefix_CONPAR` and `prefix_ADDR`, which are available in functions for macro hardware.
-                    // See "mac_hdw" page in spec help.
-                    let matched: RegExpMatchArray | null;
-                    if ((matched = parent.id.name.match(/^([a-zA-Z_][a-zA-Z0-9_]*)_(config|cmd|par)$/)) !== null) {
-                        refBook.set(`${matched[1]}_ADDR`, { signature: `${matched[1]}_ADDR`, category: 'variable' });
-                        refBook.set(`${matched[1]}_CONPAR`, { signature: `${matched[1]}_CONPAR`, category: 'variable' });
+                    for (const name of implicitVariables(parent.id.name)) {
+                        refBook.set(name, { signature: name, category: 'variable' });
                     }
                 }
             } else if (node.type === 'VariableDeclaration') {

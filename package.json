@@ -338,7 +338,7 @@
 		"compile-tests": "tsc --project . --outDir out",
 		"watch-tests": "tsc --project . --outDir out --watch --preserveWatchOutput",
 		"test": "vscode-test",
-		"test-web": "vscode-test-web --browserType=chromium --extensionDevelopmentPath=. --extensionTestsPath=dist/web/test/extensionTests.js",
+		"test-web": "vscode-test-web --browserType=chromium --extensionDevelopmentPath=. --extensionTestsPath=dist/web/test/extensionTests.js src/test/fixtures",
 		"run-in-browser": "vscode-test-web --browserType=chromium --extensionDevelopmentPath=. .",
 		"js-yaml": "pnpm run '/^js-yaml:.+/'",
 		"js-yaml:scdict": "js-yaml syntaxes/spec-command.scdict.yaml > syntaxes/spec-command.scdict.json",
