@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as lang from './language';
 import { Controller } from './controller';
 import { SyntaxError, parse } from './parser';
-import { traversePartially, traverseWholly, traverseForFurtherDiagnostics } from './traverser';
+import { traversePartially, traverseWholly, traverseForFurtherDiagnostics, buildSemanticTokens, semanticTokensLegend } from './traverser';
 import { DictionaryController } from './dictionary-controller';
 import { WorkspaceController } from './workspace-controller';
 import type * as tree from './tree';
@@ -15,6 +15,7 @@ const AST_URI = 'spec-command://file/ast.json';
 export class DocumentController extends Controller<lang.FileParseData> implements
     vscode.DefinitionProvider,
     vscode.DocumentSymbolProvider,
+    vscode.DocumentSemanticTokensProvider,
     vscode.DocumentDropEditProvider,
     vscode.TextDocumentContentProvider,
     vscode.Disposable {
@@ -94,6 +95,7 @@ export class DocumentController extends Controller<lang.FileParseData> implement
             // Register providers.
             vscode.languages.registerDefinitionProvider(lang.SELECTOR, this),
             vscode.languages.registerDocumentSymbolProvider(lang.SELECTOR, this),
+            vscode.languages.registerDocumentSemanticTokensProvider(lang.SELECTOR, this, semanticTokensLegend),
             vscode.languages.registerDocumentDropEditProvider(lang.SELECTOR, this),
             vscode.workspace.registerTextDocumentContentProvider('spec-command', this),
 
@@ -267,6 +269,20 @@ export class DocumentController extends Controller<lang.FileParseData> implement
     // Required implementation of `vscode.DocumentSymbolProvider`.
     public provideDocumentSymbols(document: vscode.TextDocument, _token: vscode.CancellationToken): vscode.SymbolInformation[] | vscode.DocumentSymbol[] | undefined {
         return this.parseResults.get(document.uri.toString())?.symbols;
+    }
+
+    public async provideDocumentSemanticTokens(document: vscode.TextDocument, token: vscode.CancellationToken) {
+        const uri = document.uri.toString();
+        const data = this.parseResults.get(uri);
+        if (!data?.tree || token.isCancellationRequested) { return; }
+
+        const books = await this.mergedRefBooksAsync(true, true, token);
+        if (!books || token.isCancellationRequested || this.parseResults.get(uri) !== data) { return; }
+
+        // The completion cache contains locals visible at a single cursor position.
+        books.delete(lang.ACTIVE_FILE_URI);
+        books.delete(uri);
+        return buildSemanticTokens(data.tree, [data.refBook, ...books.values()]);
     }
 
     // Required implementation of `vscode.DocumentDropEditProvider`.
