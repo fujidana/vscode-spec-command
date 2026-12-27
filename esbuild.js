@@ -50,7 +50,8 @@ const testBundlePlugin = {
 			const files = await glob.glob('*.test.{ts,tsx}', { cwd: testsRoot, posix: true });
 			return {
 				contents:
-					`export { run } from './mochaTestRunner.ts';` +
+					// Mocha's browser bundle assigns module.exports, so export the runner after it loads.
+					`import { run } from './mochaTestRunner.ts'; module.exports = { run };` +
 					files.map(f => `import('./${f}');`).join(''),
 				watchDirs: files.map(f => path.dirname(path.resolve(testsRoot, f))),
 				watchFiles: files.map(f => path.resolve(testsRoot, f))
