@@ -305,6 +305,26 @@
 						"no-undeclared-macro-argument": {
 							"type": "boolean",
 							"default": false
+						},
+						"no-assignment-to-non-variable": {
+							"type": "boolean",
+							"default": false
+						},
+						"no-call-of-non-function": {
+							"type": "boolean",
+							"default": false
+						},
+						"no-duplicated-declaration": {
+							"type": "boolean",
+							"default": false
+						},
+						"no-noninline-macro-in-expression": {
+							"type": "boolean",
+							"default": false
+						},
+						"no-scalar-array-misuse": {
+							"type": "boolean",
+							"default": false
 						}
 					},
 					"additionalProperties": false

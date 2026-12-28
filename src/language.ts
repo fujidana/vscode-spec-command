@@ -55,6 +55,14 @@ export type ReferenceItem = {
         readonly signature: string;
         readonly description?: string;
     }[];
+    // `true` if the symbol is declared as an associative array (`local arr[]`).
+    // Only symbols declared in a command file have this property; symbols from
+    // dictionaries do not, because the dictionary format cannot represent it.
+    readonly assocarray?: boolean;
+    // `true` if the symbol is a traditional macro that can be used in an
+    // expression, i.e., it is defined without enclosing its body in a block
+    // (e.g., `def m 'x + 1'`). Only applicable to the 'macro' category.
+    readonly inline?: boolean;
 };
 
 export type VersionRange = {
@@ -202,6 +210,11 @@ export const defaultDiagnosticRules = {
     'no-local-outside-block': false,
     'no-undeclared-variable': false,
     'no-undeclared-macro-argument': false,
+    'no-assignment-to-non-variable': false,
+    'no-call-of-non-function': false,
+    'no-duplicated-declaration': false,
+    'no-noninline-macro-in-expression': false,
+    'no-scalar-array-misuse': false,
 };
 
 export type DiagnosticRules = typeof defaultDiagnosticRules;

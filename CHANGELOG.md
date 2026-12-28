@@ -6,6 +6,15 @@ All notable changes to the `fujidana.spec-command` VS Code extension will be doc
 
 ## [Unreleased]
 
+### Added
+
+- Add diagnostic rules that report problems listed below. As with the existing rules, each rule is disabled by default and can be enabled via the `spec-command.problems.rules` setting. issue [#40](https://github.com/fujidana/vscode-spec-command/issues/40).
+  - Report an assignment to a symbol that is not a variable, such as a constant, a function, and a macro (`no-assignment-to-non-variable`).
+  - Report a call of a symbol that is not a function, i.e., a non-function symbol preceding parentheses (`no-call-of-non-function`).
+  - Report a duplicated declaration of symbols in the same block (`no-duplicated-declaration`).
+  - Report a use of a macro whose body is enclosed in a block as an expression (`no-noninline-macro-in-expression`).
+  - Report a misuse of a scalar as an array, and vice versa (`no-scalar-array-misuse`).
+
 ## [2.3.1] -- 2026-12-23
 
 ### Fixed
