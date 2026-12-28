@@ -119,7 +119,11 @@ export function traverseWholly(program: tree.Program, diagnosticRules: lang.Diag
                             refBook.set(node.id.name, makeReferenceItem(node, signature, 'function'));
                         } else {
                             // Register the id as a traditional macro if parameter is null.
-                            refBook.set(node.id.name, makeReferenceItem(node, node.id.name, 'macro'));
+                            // A macro whose body is enclosed in a block is not an inline
+                            // macro, and therefore cannot be used in an expression.
+                            const body = node.body as unknown as tree.Statement[];
+                            const inline = !(body.length === 1 && body[0].type === 'BlockStatement');
+                            refBook.set(node.id.name, { ...makeReferenceItem(node, node.id.name, 'macro'), inline });
                         }
                     }
 
@@ -161,9 +165,9 @@ export function traverseWholly(program: tree.Program, diagnosticRules: lang.Diag
                                 if (node.dataarray) {
                                     refBook.set(declarator.id.name, makeReferenceItem(node, signature, 'array'));
                                 } else if (node.kind === 'const') {
-                                    refBook.set(declarator.id.name, makeReferenceItem(node, signature, 'constant'));
+                                    refBook.set(declarator.id.name, { ...makeReferenceItem(node, signature, 'constant'), assocarray: declarator.assocarray });
                                 } else if (node.kind === 'local' || node.kind === 'global') {
-                                    refBook.set(declarator.id.name, makeReferenceItem(node, signature, 'variable'));
+                                    refBook.set(declarator.id.name, { ...makeReferenceItem(node, signature, 'variable'), assocarray: declarator.assocarray });
                                 } else {
                                     console.log(`Failed to categorize variable declaration for ${declarator.id.name}`);
                                 }
@@ -297,6 +301,45 @@ export function traverseForFurtherDiagnostics(program: tree.Program, referenceBo
     let refBook: lang.ReferenceBook = new Map();
     const refBookStack: typeof refBook[] = [refBook];
 
+    /**
+     * Find a reference item of the specified identifier. Local block scopes are
+     * searched first, and then the reference books given to this function.
+     */
+    const lookupReferenceItem = (name: string): lang.ReferenceItem | undefined => {
+        for (const book of refBookStack) {
+            const refItem = book.get(name);
+            if (refItem !== undefined) { return refItem; }
+        }
+        for (const book of referenceBooks) {
+            const refItem = book.get(name);
+            if (refItem !== undefined) { return refItem; }
+        }
+        return undefined;
+    };
+
+    /**
+     * Create a diagnostic and store it.
+     */
+    const pushDiagnostic = (node: tree.Node, message: string, code: string) => {
+        if (node.loc === undefined) { return; }
+        const diagnostic = new vscode.Diagnostic(lang.convertRange(node.loc), message, vscode.DiagnosticSeverity.Warning);
+        diagnostic.code = code;
+        diagnostics.push(diagnostic);
+    };
+
+    /** Categories of symbols to which a value can never be assigned. */
+    const nonVariableCategories: readonly lang.ReferenceCategory[] = ['constant', 'function', 'macro', 'keyword', 'motor', 'counter'];
+
+    /**
+     * Returns true if the symbol is known to be a scalar, i.e., not an array.
+     * Whether a symbol from a dictionary is an associative array is unknown
+     * because the dictionary format does not distinguish it from a scalar.
+     */
+    const isKnownScalar = (refItem: lang.ReferenceItem): boolean => {
+        return nonVariableCategories.includes(refItem.category) ||
+            (refItem.category === 'variable' && refItem.assocarray === false);
+    };
+
     // Traverse the syntax tree.
     estraverse.traverse(program, {
         enter: (node: tree.Node, parent: tree.Node | null) => {
@@ -326,13 +369,54 @@ export function traverseForFurtherDiagnostics(program: tree.Program, referenceBo
             } else if (node.type === 'VariableDeclaration') {
                 for (const declarator of node.declarations) {
                     if (declarator.id.type === 'Identifier') {
-                        if (node.dataarray) {
-                            refBook.set(declarator.id.name, { signature: declarator.id.name, category: 'array' });
+                        const name = declarator.id.name;
+                        if (refBook.has(name)) {
+                            // The same identifier is declared more than once in the same block.
+                            pushDiagnostic(declarator.id, vscode.l10n.t('"{0}" is declared more than once in the same block.', name), 'no-duplicated-declaration');
+                        } else if (node.dataarray) {
+                            refBook.set(name, { signature: name, category: 'array' });
                         } else if (node.kind === 'const') {
-                            refBook.set(declarator.id.name, { signature: declarator.id.name, category: 'constant' });
+                            refBook.set(name, { signature: name, category: 'constant', assocarray: declarator.assocarray });
                         } else if (node.kind === 'local' || node.kind === 'global') {
-                            refBook.set(declarator.id.name, { signature: declarator.id.name, category: 'variable' });
+                            refBook.set(name, { signature: name, category: 'variable', assocarray: declarator.assocarray });
                         }
+                    }
+                }
+            } else if (node.type === 'AssignmentExpression') {
+                // Diagnose an assignment to a symbol that cannot be a variable.
+                if (node.left.type === 'Identifier' && !node.left.params) {
+                    const refItem = lookupReferenceItem(node.left.name);
+                    if (refItem !== undefined) {
+                        if (nonVariableCategories.includes(refItem.category)) {
+                            pushDiagnostic(node.left, vscode.l10n.t('Cannot assign a value to "{0}" because it is a {1}.', node.left.name, lang.getLabelForCategory(refItem.category)), 'no-assignment-to-non-variable');
+                        } else if (node.right.type === 'ObjectExpression' && refItem.category === 'variable' && refItem.assocarray === false) {
+                            // An array can be initialized only on a symbol that is an array.
+                            pushDiagnostic(node.left, vscode.l10n.t('"{0}" is a scalar variable and cannot be initialized as an associative array.', node.left.name), 'no-scalar-array-misuse');
+                        }
+                    }
+                }
+            } else if (node.type === 'UpdateExpression') {
+                // Increment and decrement are also assignments.
+                if (node.argument.type === 'Identifier' && !node.argument.params) {
+                    const refItem = lookupReferenceItem(node.argument.name);
+                    if (refItem !== undefined && nonVariableCategories.includes(refItem.category)) {
+                        pushDiagnostic(node.argument, vscode.l10n.t('Cannot assign a value to "{0}" because it is a {1}.', node.argument.name, lang.getLabelForCategory(refItem.category)), 'no-assignment-to-non-variable');
+                    }
+                }
+            } else if (node.type === 'CallExpression') {
+                // Diagnose a call of a symbol that is not a function.
+                if (node.callee.type === 'Identifier' && !node.callee.params) {
+                    const refItem = lookupReferenceItem(node.callee.name);
+                    if (refItem !== undefined && refItem.category !== 'function') {
+                        pushDiagnostic(node.callee, vscode.l10n.t('"{0}" is a {1} and cannot be called as a function.', node.callee.name, lang.getLabelForCategory(refItem.category)), 'no-call-of-non-function');
+                    }
+                }
+            } else if (node.type === 'MemberExpression') {
+                // Diagnose an array access to a symbol that is not an array.
+                if (node.object.type === 'Identifier' && !node.object.params && node.properties.length > 0) {
+                    const refItem = lookupReferenceItem(node.object.name);
+                    if (refItem !== undefined && isKnownScalar(refItem)) {
+                        pushDiagnostic(node.object, vscode.l10n.t('"{0}" is a {1} and cannot be used as an array.', node.object.name, lang.getLabelForCategory(refItem.category)), 'no-scalar-array-misuse');
                     }
                 }
             } else if (node.type === 'Identifier') {
@@ -343,14 +427,8 @@ export function traverseForFurtherDiagnostics(program: tree.Program, referenceBo
                     // Skip if the identifier contains macro parameters such as `$1`.
                     return;
                 }
-                let flag = false;
-                for (const refBook2 of refBookStack.concat(...referenceBooks)) {
-                    if (refBook2.has(node.name)) {
-                        flag = true;
-                        break;
-                    }
-                }
-                if (flag === false && node.loc) {
+                const refItem = lookupReferenceItem(node.name);
+                if (refItem === undefined && node.loc) {
                     // If the identifier is not found in the reference book, it may be a problem.
                     if (parent?.type === 'MacroStatement' && parent.builtin !== true && parent.arguments.includes(node)) {
                         const diagnostic = new vscode.Diagnostic(
@@ -369,6 +447,12 @@ export function traverseForFurtherDiagnostics(program: tree.Program, referenceBo
                         diagnostic.code = 'no-undeclared-variable';
                         diagnostics.push(diagnostic);
                     }
+                } else if (
+                    refItem !== undefined && refItem.category === 'macro' && refItem.inline === false && node.loc &&
+                    parent?.type !== 'MacroStatement' && !(parent?.type === 'CallExpression' && parent.callee === node)
+                ) {
+                    // A macro whose body is enclosed in a block cannot be used in an expression.
+                    pushDiagnostic(node, vscode.l10n.t('"{0}" is a macro whose body is a block and cannot be used in an expression.', node.name), 'no-noninline-macro-in-expression');
                 }
             }
         },
